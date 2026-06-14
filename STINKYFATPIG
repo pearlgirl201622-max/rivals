@@ -1,0 +1,2947 @@
+-- stinkyfatpigv2 | LocalScript
+
+local Players          = game:GetService("Players")
+local RunService       = game:GetService("RunService")
+local UserInputService = game:GetService("UserInputService")
+
+local player    = Players.LocalPlayer
+local playerGui = player:WaitForChild("PlayerGui")
+
+-- ─── Valid Keys ───────────────────────────────────────────────────────────────
+
+local validKeys = {
+    "SFP-OwnersKey-X0W1-N9QK-M3BV-Z7RT",
+    "SFP-X7K2-M9NQ-W4RT-J6BV",
+    "SFP-A3ZP-L8HD-C5YT-N2WK",
+    "SFP-Q9MB-R4XJ-V7GN-T1KP",
+    "SFP-D6YW-H2QZ-B8MK-X5NR",
+    "SFP-S1NJ-K7VB-P3LX-M9QT",
+}
+
+local function isValidKey(input)
+    for _, key in ipairs(validKeys) do
+        if input == key then return true end
+    end
+    return false
+end
+
+-- ─── State ────────────────────────────────────────────────────────────────────
+
+local State = {
+    noclipEnabled      = false,
+    orbitEnabled       = false,
+    espEnabled         = false,
+    speedBypassEnabled = false,
+    slideBypassEnabled = false,
+    notifEnabled       = false,
+    walkSpeed          = 16,
+    jumpPower          = 50,
+    slideMultiplier    = 1,
+    orbitSpeed         = 100,
+    orbitRadius        = 25,
+    orbitAngle         = 0,
+    orbitTarget        = nil,
+    notifMessage       = "You hit {player}!",
+    antiAimEnabled     = false,
+    antiAimPitch       = 0,
+    antiAimMode        = "none",
+}
+
+local Connections = {
+    noclip      = nil,
+    orbit       = nil,
+    speedBypass = nil,
+    slideBypass = nil,
+    touch       = nil,
+    fly         = nil,
+}
+
+local voidSpamThread = nil
+local bodyVelocity, bodyGyro
+local espObjects     = {}
+local espPlayerAdded = nil
+
+-- ─── ScreenGui ────────────────────────────────────────────────────────────────
+
+local screenGui = Instance.new("ScreenGui")
+screenGui.Name         = "stinkyfatpigv2"
+screenGui.ResetOnSpawn = false
+screenGui.Parent       = playerGui
+
+-- ─── Notification System ──────────────────────────────────────────────────────
+
+local notifQueue   = {}
+local notifRunning = false
+
+local function showNotif(msg)
+    table.insert(notifQueue, msg)
+    if notifRunning then return end
+    notifRunning = true
+
+    task.spawn(function()
+        while #notifQueue > 0 do
+            local text = table.remove(notifQueue, 1)
+
+            local notifFrame = Instance.new("Frame")
+            notifFrame.Size             = UDim2.new(0, 200, 0, 32)
+            notifFrame.Position         = UDim2.new(1, -210, 1, -45)
+            notifFrame.BackgroundColor3 = Color3.fromRGB(28, 32, 40)
+            notifFrame.BorderSizePixel  = 0
+            notifFrame.BackgroundTransparency = 1
+            notifFrame.Parent           = screenGui
+
+            local bar = Instance.new("Frame")
+            bar.Size             = UDim2.new(0, 3, 1, 0)
+            bar.BackgroundColor3 = Color3.fromRGB(65, 135, 245)
+            bar.BorderSizePixel  = 0
+            bar.Parent           = notifFrame
+
+            local lbl = Instance.new("TextLabel")
+            lbl.Size               = UDim2.new(1, -12, 1, 0)
+            lbl.Position           = UDim2.new(0, 8, 0, 0)
+            lbl.BackgroundTransparency = 1
+            lbl.Text               = text
+            lbl.TextColor3         = Color3.fromRGB(220, 220, 220)
+            lbl.Font               = Enum.Font.Gotham
+            lbl.TextSize           = 11
+            lbl.TextXAlignment     = Enum.TextXAlignment.Left
+            lbl.TextWrapped        = true
+            lbl.Parent             = notifFrame
+
+            -- Slide in
+            notifFrame.BackgroundTransparency = 1
+            notifFrame.Position = UDim2.new(1, 0, 1, -45)
+            local tweenIn = game:GetService("TweenService"):Create(notifFrame,
+                TweenInfo.new(0.25, Enum.EasingStyle.Quad, Enum.EasingDirection.Out),
+                { Position = UDim2.new(1, -210, 1, -45), BackgroundTransparency = 0 }
+            )
+            tweenIn:Play()
+            task.wait(2.5)
+
+            -- Slide out
+            local tweenOut = game:GetService("TweenService"):Create(notifFrame,
+                TweenInfo.new(0.25, Enum.EasingStyle.Quad, Enum.EasingDirection.In),
+                { Position = UDim2.new(1, 0, 1, -45), BackgroundTransparency = 1 }
+            )
+            tweenOut:Play()
+            task.wait(0.3)
+            notifFrame:Destroy()
+            task.wait(0.1)
+        end
+        notifRunning = false
+    end)
+end
+
+-- ─── Touch Detection ──────────────────────────────────────────────────────────
+
+local lastHitTimes = {}
+
+local function setupTouchDetection()
+    if Connections.touch then Connections.touch:Disconnect() Connections.touch = nil end
+    if not State.notifEnabled then return end
+
+    local char = player.Character
+    if not char then return end
+    local hrp = char:FindFirstChild("HumanoidRootPart")
+    if not hrp then return end
+
+    Connections.touch = hrp.Touched:Connect(function(hit)
+        if not State.notifEnabled then return end
+        local hitChar = hit.Parent
+        local hitPlayer = Players:GetPlayerFromCharacter(hitChar)
+        if hitPlayer and hitPlayer ~= player then
+            local now = tick()
+            if not lastHitTimes[hitPlayer] or (now - lastHitTimes[hitPlayer]) > 1.5 then
+                lastHitTimes[hitPlayer] = now
+                local msg = State.notifMessage:gsub("{player}", hitPlayer.Name)
+                showNotif(msg)
+            end
+        end
+    end)
+end
+
+-- ─── Key System UI ────────────────────────────────────────────────────────────
+
+local keyFrame = Instance.new("Frame")
+keyFrame.Size             = UDim2.new(0, 340, 0, 160)
+keyFrame.Position         = UDim2.new(0.5, -170, 0.5, -80)
+keyFrame.BackgroundColor3 = Color3.fromRGB(18, 22, 30)
+keyFrame.BorderSizePixel  = 0
+keyFrame.Parent           = screenGui
+
+local stroke = Instance.new("UIStroke", keyFrame)
+stroke.Color     = Color3.fromRGB(65, 135, 245)
+stroke.Thickness = 1.5
+
+local keyCloseBtn = Instance.new("TextButton")
+keyCloseBtn.Size             = UDim2.new(0, 28, 0, 28)
+keyCloseBtn.Position         = UDim2.new(1, -32, 0, 4)
+keyCloseBtn.BackgroundTransparency = 1
+keyCloseBtn.Text             = "✕"
+keyCloseBtn.TextColor3       = Color3.fromRGB(160, 160, 160)
+keyCloseBtn.Font             = Enum.Font.GothamBold
+keyCloseBtn.TextSize         = 14
+keyCloseBtn.ZIndex           = 5
+keyCloseBtn.Parent           = keyFrame
+keyCloseBtn.MouseButton1Click:Connect(function() screenGui:Destroy() end)
+keyCloseBtn.MouseEnter:Connect(function() keyCloseBtn.TextColor3 = Color3.fromRGB(255, 80, 80) end)
+keyCloseBtn.MouseLeave:Connect(function() keyCloseBtn.TextColor3 = Color3.fromRGB(160, 160, 160) end)
+
+local keyTitle = Instance.new("TextLabel")
+keyTitle.Size             = UDim2.new(1, 0, 0, 36)
+keyTitle.BackgroundColor3 = Color3.fromRGB(28, 32, 40)
+keyTitle.BorderSizePixel  = 0
+keyTitle.Text             = "# FREE STINKYPIGS | Key System"
+keyTitle.TextColor3       = Color3.fromRGB(255, 255, 255)
+keyTitle.Font             = Enum.Font.GothamBold
+keyTitle.TextSize         = 14
+keyTitle.Parent           = keyFrame
+
+local statusLabel = Instance.new("TextLabel")
+statusLabel.Size               = UDim2.new(1, -20, 0, 20)
+statusLabel.Position           = UDim2.new(0, 10, 0, 44)
+statusLabel.BackgroundTransparency = 1
+statusLabel.Text               = "Enter your key below to continue."
+statusLabel.TextColor3         = Color3.fromRGB(160, 160, 160)
+statusLabel.Font               = Enum.Font.Gotham
+statusLabel.TextSize           = 12
+statusLabel.TextXAlignment     = Enum.TextXAlignment.Left
+statusLabel.Parent             = keyFrame
+
+local keyBox = Instance.new("TextBox")
+keyBox.Size              = UDim2.new(1, -20, 0, 34)
+keyBox.Position          = UDim2.new(0, 10, 0, 70)
+keyBox.BackgroundColor3  = Color3.fromRGB(32, 38, 50)
+keyBox.BorderSizePixel   = 0
+keyBox.PlaceholderText   = "SFP-XXXX-XXXX-XXXX-XXXX"
+keyBox.PlaceholderColor3 = Color3.fromRGB(90, 90, 90)
+keyBox.Text              = ""
+keyBox.TextColor3        = Color3.fromRGB(255, 255, 255)
+keyBox.Font              = Enum.Font.Gotham
+keyBox.TextSize          = 12
+keyBox.ClearTextOnFocus  = false
+keyBox.Parent            = keyFrame
+
+local submitBtn = Instance.new("TextButton")
+submitBtn.Size             = UDim2.new(1, -20, 0, 30)
+submitBtn.Position         = UDim2.new(0, 10, 0, 112)
+submitBtn.BackgroundColor3 = Color3.fromRGB(65, 135, 245)
+submitBtn.BorderSizePixel  = 0
+submitBtn.Text             = "Submit Key"
+submitBtn.TextColor3       = Color3.fromRGB(255, 255, 255)
+submitBtn.Font             = Enum.Font.GothamBold
+submitBtn.TextSize         = 13
+submitBtn.Parent           = keyFrame
+
+-- ─── Main GUI ─────────────────────────────────────────────────────────────────
+
+local mainFrame = Instance.new("Frame")
+mainFrame.Size             = UDim2.new(0, 480, 0, 220)
+mainFrame.Position         = UDim2.new(0.5, -240, 0.5, -110)
+mainFrame.BackgroundColor3 = Color3.fromRGB(18, 22, 30)
+mainFrame.BorderSizePixel  = 0
+mainFrame.Visible          = false
+mainFrame.ClipsDescendants = false
+mainFrame.Parent           = screenGui
+
+local mainStroke = Instance.new("UIStroke", mainFrame)
+mainStroke.Color     = Color3.fromRGB(65, 135, 245)
+mainStroke.Thickness = 1.5
+
+-- ── Resize handles (8 directions) ────────────────────────────────────────────
+local MIN_W, MIN_H = 320, 160
+local HANDLE_SIZE  = 8
+
+local resizeHandles = {}
+-- edge/corner definitions: name, cursor anchor (xScale,xOff,yScale,yOff), affects (left,right,top,bottom)
+local handleDefs = {
+    { "N",  0, 0,      0, -HANDLE_SIZE/2, 0, 1, 0, 1, 0, 0, 0, 0, 1, 0 },
+    { "S",  0, 0,      1, -HANDLE_SIZE/2, 0, 1, 0, 0, 0, 0, 1, 0, 0, 1 },
+    { "W",  0, -HANDLE_SIZE/2, 0, 0,      0, 0, 1, 0, 1, 0, 0, 1, 0, 0 },
+    { "E",  1, -HANDLE_SIZE/2, 0, 0,      0, 0, 1, 0, 0, 1, 0, 0, 0, 0 },
+    { "NW", 0, -HANDLE_SIZE/2, 0, -HANDLE_SIZE/2, 0, 0, 0, 0, 1, 0, 0, 1, 1, 0 },
+    { "NE", 1, -HANDLE_SIZE/2, 0, -HANDLE_SIZE/2, 0, 0, 0, 0, 0, 1, 0, 0, 1, 0 },
+    { "SW", 0, -HANDLE_SIZE/2, 1, -HANDLE_SIZE/2, 0, 0, 0, 0, 1, 0, 0, 1, 0, 1 },
+    { "SE", 1, -HANDLE_SIZE/2, 1, -HANDLE_SIZE/2, 0, 0, 0, 0, 0, 1, 0, 0, 0, 1 },
+}
+
+-- simpler per-edge definitions
+local edgeDefs = {
+    -- name, xScale, xOff, yScale, yOff, sizeXScale, sizeXOff, sizeYScale, sizeYOff,
+    --   moveLeft, moveRight, moveTop, moveBottom
+    { "N",  0, 0,            0, -HANDLE_SIZE/2, 1, 0, 0, HANDLE_SIZE, false, false, true,  false },
+    { "S",  0, 0,            1, -HANDLE_SIZE/2, 1, 0, 0, HANDLE_SIZE, false, false, false, true  },
+    { "W",  0, -HANDLE_SIZE/2, 0, 0,            0, HANDLE_SIZE, 1, 0, true,  false, false, false },
+    { "E",  1, -HANDLE_SIZE/2, 0, 0,            0, HANDLE_SIZE, 1, 0, false, true,  false, false },
+    { "NW", 0, -HANDLE_SIZE/2, 0, -HANDLE_SIZE/2, 0, HANDLE_SIZE, 0, HANDLE_SIZE, true, false, true,  false },
+    { "NE", 1, -HANDLE_SIZE/2, 0, -HANDLE_SIZE/2, 0, HANDLE_SIZE, 0, HANDLE_SIZE, false, true, true,  false },
+    { "SW", 0, -HANDLE_SIZE/2, 1, -HANDLE_SIZE/2, 0, HANDLE_SIZE, 0, HANDLE_SIZE, true, false, false, true  },
+    { "SE", 1, -HANDLE_SIZE/2, 1, -HANDLE_SIZE/2, 0, HANDLE_SIZE, 0, HANDLE_SIZE, false, true, false, true  },
+}
+
+for _, def in ipairs(edgeDefs) do
+    local name, xS, xO, yS, yO, szXS, szXO, szYS, szYO, moveL, moveR, moveT, moveB = table.unpack(def)
+    local h = Instance.new("Frame")
+    h.Name                   = "RH_" .. name
+    h.Size                   = UDim2.new(szXS, szXO, szYS, szYO)
+    h.Position               = UDim2.new(xS, xO, yS, yO)
+    h.BackgroundTransparency = 1
+    h.ZIndex                 = 10
+    h.Parent                 = mainFrame
+
+    local resizing   = false
+    local rStartMouse, rStartPos, rStartSize
+
+    h.InputBegan:Connect(function(i)
+        if i.UserInputType == Enum.UserInputType.MouseButton1 then
+            resizing    = true
+            rStartMouse = i.Position
+            rStartPos   = mainFrame.Position
+            rStartSize  = mainFrame.AbsoluteSize
+        end
+    end)
+    UserInputService.InputChanged:Connect(function(i)
+        if not resizing then return end
+        if i.UserInputType ~= Enum.UserInputType.MouseMovement then return end
+        local dx = i.Position.X - rStartMouse.X
+        local dy = i.Position.Y - rStartMouse.Y
+        local newW = rStartSize.X
+        local newH = rStartSize.Y
+        local newX = rStartPos.X.Offset
+        local newY = rStartPos.Y.Offset
+        if moveR  then newW = math.max(MIN_W, rStartSize.X + dx) end
+        if moveB  then newH = math.max(MIN_H, rStartSize.Y + dy) end
+        if moveL  then
+            local w = math.max(MIN_W, rStartSize.X - dx)
+            newX = rStartPos.X.Offset + (rStartSize.X - w)
+            newW = w
+        end
+        if moveT  then
+            local ht = math.max(MIN_H, rStartSize.Y - dy)
+            newY = rStartPos.Y.Offset + (rStartSize.Y - ht)
+            newH = ht
+        end
+        mainFrame.Size     = UDim2.new(0, newW, 0, newH)
+        mainFrame.Position = UDim2.new(rStartPos.X.Scale, newX, rStartPos.Y.Scale, newY)
+    end)
+    UserInputService.InputEnded:Connect(function(i)
+        if i.UserInputType == Enum.UserInputType.MouseButton1 then resizing = false end
+    end)
+    table.insert(resizeHandles, h)
+end
+
+-- Title bar (drag handle)
+local titleBar = Instance.new("Frame")
+titleBar.Size             = UDim2.new(1, 0, 0, 30)
+titleBar.BackgroundColor3 = Color3.fromRGB(22, 27, 36)
+titleBar.BorderSizePixel  = 0
+titleBar.Parent           = mainFrame
+
+do
+    local dragging, dragStart, startPos
+    titleBar.InputBegan:Connect(function(i)
+        if i.UserInputType == Enum.UserInputType.MouseButton1 then
+            dragging  = true
+            dragStart = i.Position
+            startPos  = mainFrame.Position
+        end
+    end)
+    UserInputService.InputChanged:Connect(function(i)
+        if dragging and i.UserInputType == Enum.UserInputType.MouseMovement then
+            local d = i.Position - dragStart
+            mainFrame.Position = UDim2.new(
+                startPos.X.Scale, startPos.X.Offset + d.X,
+                startPos.Y.Scale, startPos.Y.Offset + d.Y
+            )
+        end
+    end)
+    UserInputService.InputEnded:Connect(function(i)
+        if i.UserInputType == Enum.UserInputType.MouseButton1 then dragging = false end
+    end)
+end
+
+local mainTitle = Instance.new("TextLabel")
+mainTitle.Size             = UDim2.new(1, -10, 1, 0)
+mainTitle.Position         = UDim2.new(0, 12, 0, 0)
+mainTitle.BackgroundTransparency = 1
+mainTitle.Text             = "# FREE STINKYPIGS"
+mainTitle.TextColor3       = Color3.fromRGB(255, 255, 255)
+mainTitle.Font             = Enum.Font.GothamBold
+mainTitle.TextSize         = 13
+mainTitle.TextXAlignment   = Enum.TextXAlignment.Left
+mainTitle.Parent           = titleBar
+
+local versionLabel = Instance.new("TextLabel")
+versionLabel.Size             = UDim2.new(0, 60, 1, 0)
+versionLabel.Position         = UDim2.new(1, -90, 0, 0)
+versionLabel.BackgroundTransparency = 1
+versionLabel.Text             = "v2.0"
+versionLabel.TextColor3       = Color3.fromRGB(65, 135, 245)
+versionLabel.Font             = Enum.Font.GothamBold
+versionLabel.TextSize         = 11
+versionLabel.TextXAlignment   = Enum.TextXAlignment.Right
+versionLabel.Parent           = titleBar
+
+local mainCloseBtn = Instance.new("TextButton")
+mainCloseBtn.Size             = UDim2.new(0, 26, 0, 22)
+mainCloseBtn.Position         = UDim2.new(1, -28, 0.5, -11)
+mainCloseBtn.BackgroundColor3 = Color3.fromRGB(160, 45, 45)
+mainCloseBtn.BorderSizePixel  = 0
+mainCloseBtn.Text             = "X"
+mainCloseBtn.TextColor3       = Color3.fromRGB(255, 255, 255)
+mainCloseBtn.Font             = Enum.Font.GothamBold
+mainCloseBtn.TextSize         = 12
+mainCloseBtn.ZIndex           = 5
+mainCloseBtn.Parent           = titleBar
+Instance.new("UICorner", mainCloseBtn).CornerRadius = UDim.new(0, 4)
+mainCloseBtn.MouseButton1Click:Connect(function() screenGui:Destroy() end)
+mainCloseBtn.MouseEnter:Connect(function() mainCloseBtn.BackgroundColor3 = Color3.fromRGB(210, 55, 55) end)
+mainCloseBtn.MouseLeave:Connect(function() mainCloseBtn.BackgroundColor3 = Color3.fromRGB(160, 45, 45) end)
+
+-- ─── Tab System ───────────────────────────────────────────────────────────────
+
+local TAB_Y  = 38
+local PAGE_Y = 76
+local PAGE_H = 300
+
+local function makeTabBtn(text, xOffset, width)
+    local btn = Instance.new("TextButton")
+    btn.Size             = UDim2.new(0, width or 64, 0, 26)
+    btn.Position         = UDim2.new(0, xOffset, 0, TAB_Y)
+    btn.BackgroundColor3 = Color3.fromRGB(32, 38, 50)
+    btn.BorderSizePixel  = 0
+    btn.Text             = text
+    btn.TextColor3       = Color3.fromRGB(160, 160, 160)
+    btn.Font             = Enum.Font.GothamBold
+    btn.TextSize         = 11
+    btn.Parent           = mainFrame
+    Instance.new("UICorner", btn).CornerRadius = UDim.new(0, 4)
+    return btn
+end
+
+local function makePage()
+    local page = Instance.new("ScrollingFrame")
+    page.Size                   = UDim2.new(1, -24, 0, PAGE_H)
+    page.Position               = UDim2.new(0, 12, 0, PAGE_Y)
+    page.BackgroundTransparency = 1
+    page.BorderSizePixel        = 0
+    page.ScrollBarThickness     = 3
+    page.ScrollBarImageColor3   = Color3.fromRGB(65, 135, 245)
+    page.CanvasSize             = UDim2.new(0, 0, 0, 1200)
+    page.Visible                = false
+    page.Parent                 = mainFrame
+    return page
+end
+
+local tabCombat    = makeTabBtn("Combat",  8,  62)
+local tabMovement = makeTabBtn("Movement", 76,  76)
+local tabWorld    = makeTabBtn("World",    158, 60)
+local tabMisc     = makeTabBtn("Misc",     222, 56)
+local tabNotif    = makeTabBtn("Notifs",   282, 62)
+
+local tabDefs = {
+    {"HvH", 52}, {"Movement", 66}, {"World", 52}, {"Misc", 48}, {"Notifs", 54}
+}
+local tabObjs  = {tabCombat, tabMovement, tabWorld, tabMisc, tabNotif}
+local xCursor  = 8
+for i, t in ipairs(tabObjs) do
+    t.Position = UDim2.new(0, xCursor, 0, TAB_Y)
+    t.Size     = UDim2.new(0, tabDefs[i][2], 0, 26)
+    xCursor    = xCursor + tabDefs[i][2] + 4
+end
+
+local pageHvH      = makePage()
+local pageMovement = makePage()
+local pageWorld    = makePage()
+local pageMisc     = makePage()
+local pageNotif    = makePage()
+
+local allTabs  = {tabCombat, tabMovement, tabWorld, tabMisc, tabNotif}
+local allPages = {pageHvH, pageMovement, pageWorld, pageMisc, pageNotif}
+
+local function switchTab(idx)
+    for i, tab in ipairs(allTabs) do
+        local active = (i == idx)
+        tab.BackgroundColor3 = active
+            and Color3.fromRGB(65, 135, 245)
+            or  Color3.fromRGB(32, 38, 50)
+        tab.TextColor3 = active
+            and Color3.fromRGB(255, 255, 255)
+            or  Color3.fromRGB(160, 160, 160)
+        allPages[i].Visible = active
+    end
+end
+
+for i, tab in ipairs(allTabs) do
+    tab.MouseButton1Click:Connect(function() switchTab(i) end)
+end
+
+-- ─── UI Helpers ───────────────────────────────────────────────────────────────
+
+local function makeLabel(text, yPos, parent)
+    local lbl = Instance.new("TextLabel")
+    lbl.Size               = UDim2.new(1, 0, 0, 22)
+    lbl.Position           = UDim2.new(0, 0, 0, yPos)
+    lbl.BackgroundTransparency = 1
+    lbl.Text               = text
+    lbl.TextColor3         = Color3.fromRGB(65, 135, 245)
+    lbl.Font               = Enum.Font.GothamBold
+    lbl.TextSize           = 12
+    lbl.TextXAlignment     = Enum.TextXAlignment.Left
+    lbl.Parent             = parent
+    return lbl
+end
+
+local function makeDivider(yPos, parent)
+    local f = Instance.new("Frame")
+    f.Size             = UDim2.new(1, 0, 0, 1)
+    f.Position         = UDim2.new(0, 0, 0, yPos)
+    f.BackgroundColor3 = Color3.fromRGB(42, 50, 64)
+    f.BorderSizePixel  = 0
+    f.Parent           = parent
+    return f
+end
+
+local function makeToggle(text, yPos, parent, callback)
+    local btn = Instance.new("TextButton")
+    btn.Size             = UDim2.new(1, 0, 0, 32)
+    btn.Position         = UDim2.new(0, 0, 0, yPos)
+    btn.BackgroundColor3 = Color3.fromRGB(26, 31, 42)
+    btn.BorderSizePixel  = 0
+    btn.Text             = "  " .. text .. "   OFF"
+    btn.TextColor3       = Color3.fromRGB(180, 180, 180)
+    btn.Font             = Enum.Font.GothamBold
+    btn.TextSize         = 12
+    btn.TextXAlignment   = Enum.TextXAlignment.Left
+    btn.Parent           = parent
+
+    -- Pill indicator
+    local pill = Instance.new("Frame")
+    pill.Size             = UDim2.new(0, 36, 0, 18)
+    pill.Position         = UDim2.new(1, -44, 0.5, -9)
+    pill.BackgroundColor3 = Color3.fromRGB(48, 56, 70)
+    pill.BorderSizePixel  = 0
+    pill.Parent           = btn
+    Instance.new("UICorner", pill).CornerRadius = UDim.new(1, 0)
+
+    local dot = Instance.new("Frame")
+    dot.Size             = UDim2.new(0, 14, 0, 14)
+    dot.Position         = UDim2.new(0, 2, 0.5, -7)
+    dot.BackgroundColor3 = Color3.fromRGB(120, 120, 120)
+    dot.BorderSizePixel  = 0
+    dot.Parent           = pill
+    Instance.new("UICorner", dot).CornerRadius = UDim.new(1, 0)
+
+    local active = false
+    local ts     = game:GetService("TweenService")
+
+    btn.MouseButton1Click:Connect(function()
+        active = not active
+        btn.Text  = "  " .. text .. (active and "   ON" or "   OFF")
+        btn.TextColor3 = active
+            and Color3.fromRGB(255, 255, 255)
+            or  Color3.fromRGB(180, 180, 180)
+        ts:Create(pill, TweenInfo.new(0.15), {
+            BackgroundColor3 = active
+                and Color3.fromRGB(30, 90, 200)
+                or  Color3.fromRGB(48, 56, 70)
+        }):Play()
+        ts:Create(dot, TweenInfo.new(0.15), {
+            Position = active
+                and UDim2.new(0, 20, 0.5, -7)
+                or  UDim2.new(0, 2,  0.5, -7),
+            BackgroundColor3 = active
+                and Color3.fromRGB(80, 160, 255)
+                or  Color3.fromRGB(120, 120, 120)
+        }):Play()
+        callback(active)
+    end)
+    return btn
+end
+
+local function makeSlider(labelText, yPos, parent, minVal, maxVal, defaultVal, stepVal, fmt, callback)
+    local valLabel = Instance.new("TextLabel")
+    valLabel.Size               = UDim2.new(1, 0, 0, 22)
+    valLabel.Position           = UDim2.new(0, 0, 0, yPos)
+    valLabel.BackgroundTransparency = 1
+    valLabel.Text               = string.format(fmt, labelText, defaultVal)
+    valLabel.TextColor3         = Color3.fromRGB(200, 200, 200)
+    valLabel.Font               = Enum.Font.Gotham
+    valLabel.TextSize           = 13
+    valLabel.TextXAlignment     = Enum.TextXAlignment.Left
+    valLabel.Parent             = parent
+
+    local track = Instance.new("Frame")
+    track.Size             = UDim2.new(1, 0, 0, 10)
+    track.Position         = UDim2.new(0, 0, 0, yPos + 26)
+    track.BackgroundColor3 = Color3.fromRGB(38, 44, 56)
+    track.BorderSizePixel  = 0
+    track.Parent           = parent
+    Instance.new("UICorner", track).CornerRadius = UDim.new(1, 0)
+
+    local fill = Instance.new("Frame")
+    fill.Size             = UDim2.new((defaultVal - minVal) / (maxVal - minVal), 0, 1, 0)
+    fill.BackgroundColor3 = Color3.fromRGB(65, 135, 245)
+    fill.BorderSizePixel  = 0
+    fill.Parent           = track
+    Instance.new("UICorner", fill).CornerRadius = UDim.new(1, 0)
+
+    local currentVal = defaultVal
+    local dragging   = false
+
+    local function updateVal(x)
+        local rel     = math.clamp((x - track.AbsolutePosition.X) / track.AbsoluteSize.X, 0, 1)
+        local raw     = minVal + rel * (maxVal - minVal)
+        local stepped = math.clamp(math.floor(raw / stepVal + 0.5) * stepVal, minVal, maxVal)
+        if stepped ~= currentVal then
+            currentVal    = stepped
+            fill.Size     = UDim2.new((stepped - minVal) / (maxVal - minVal), 0, 1, 0)
+            valLabel.Text = string.format(fmt, labelText, stepped)
+            callback(stepped)
+        end
+    end
+
+    track.InputBegan:Connect(function(i)
+        if i.UserInputType == Enum.UserInputType.MouseButton1
+        or i.UserInputType == Enum.UserInputType.Touch then
+            dragging = true
+            updateVal(i.Position.X)
+        end
+    end)
+    track.InputEnded:Connect(function(i)
+        if i.UserInputType == Enum.UserInputType.MouseButton1
+        or i.UserInputType == Enum.UserInputType.Touch then
+            dragging = false
+        end
+    end)
+    UserInputService.InputChanged:Connect(function(i)
+        if dragging and (
+            i.UserInputType == Enum.UserInputType.MouseMovement
+            or i.UserInputType == Enum.UserInputType.Touch
+        ) then
+            updateVal(i.Position.X)
+        end
+    end)
+    return track
+end
+
+local function makeInputField(placeholder, yPos, parent, callback)
+    local box = Instance.new("TextBox")
+    box.Size              = UDim2.new(1, 0, 0, 32)
+    box.Position          = UDim2.new(0, 0, 0, yPos)
+    box.BackgroundColor3  = Color3.fromRGB(26, 31, 42)
+    box.BorderSizePixel   = 0
+    box.PlaceholderText   = placeholder
+    box.PlaceholderColor3 = Color3.fromRGB(90, 90, 90)
+    box.Text              = ""
+    box.TextColor3        = Color3.fromRGB(220, 220, 220)
+    box.Font              = Enum.Font.Gotham
+    box.TextSize          = 12
+    box.ClearTextOnFocus  = false
+    box.Parent            = parent
+    box.FocusLost:Connect(function() if callback then callback(box.Text) end end)
+    return box
+end
+
+local function makeButton(text, yPos, parent, callback)
+    local btn = Instance.new("TextButton")
+    btn.Size             = UDim2.new(1, 0, 0, 30)
+    btn.Position         = UDim2.new(0, 0, 0, yPos)
+    btn.BackgroundColor3 = Color3.fromRGB(65, 135, 245)
+    btn.BorderSizePixel  = 0
+    btn.Text             = text
+    btn.TextColor3       = Color3.fromRGB(255, 255, 255)
+    btn.Font             = Enum.Font.GothamBold
+    btn.TextSize         = 12
+    btn.Parent           = parent
+    Instance.new("UICorner", btn).CornerRadius = UDim.new(0, 6)
+    btn.MouseButton1Click:Connect(callback)
+    return btn
+end
+
+-- ─── Noclip ───────────────────────────────────────────────────────────────────
+
+local function setNoclip(enabled)
+    State.noclipEnabled = enabled
+    if Connections.noclip then Connections.noclip:Disconnect() Connections.noclip = nil end
+    if enabled then
+        Connections.noclip = RunService.RenderStepped:Connect(function()
+            local char = player.Character
+            if not char then return end
+            for _, p in ipairs(char:GetDescendants()) do
+                if p:IsA("BasePart") then p.CanCollide = false end
+            end
+        end)
+    else
+        local char = player.Character
+        if not char then return end
+        for _, p in ipairs(char:GetDescendants()) do
+            if p:IsA("BasePart") then p.CanCollide = true end
+        end
+    end
+end
+
+-- ─── Fly ──────────────────────────────────────────────────────────────────────
+
+local flyEnabled = false
+local flyBV, flyBG = nil, nil
+
+local function setFly(enabled)
+    flyEnabled = enabled
+    local char    = player.Character
+    local hrp     = char and char:FindFirstChild("HumanoidRootPart")
+    local hum     = char and char:FindFirstChildOfClass("Humanoid")
+    if flyBV then flyBV:Destroy() flyBV = nil end
+    if flyBG then flyBG:Destroy() flyBG = nil end
+    if not enabled then
+        if hum then hum.PlatformStand = false end
+        return
+    end
+    if not hrp or not hum then flyEnabled = false return end
+    hum.PlatformStand = true
+    flyBV = Instance.new("BodyVelocity")
+    flyBV.Velocity  = Vector3.zero
+    flyBV.MaxForce  = Vector3.new(1e5, 1e5, 1e5)
+    flyBV.Parent    = hrp
+    flyBG = Instance.new("BodyGyro")
+    flyBG.MaxTorque = Vector3.new(1e5, 1e5, 1e5)
+    flyBG.D         = 50
+    flyBG.CFrame    = hrp.CFrame
+    flyBG.Parent    = hrp
+
+    Connections.fly = RunService.RenderStepped:Connect(function()
+        if not flyEnabled then return end
+        local char2 = player.Character
+        local hrp2  = char2 and char2:FindFirstChild("HumanoidRootPart")
+        if not hrp2 then return end
+        local cam   = workspace.CurrentCamera
+        local speed = 40
+        local dir   = Vector3.zero
+        if UserInputService:IsKeyDown(Enum.KeyCode.W) then dir = dir + cam.CFrame.LookVector end
+        if UserInputService:IsKeyDown(Enum.KeyCode.S) then dir = dir - cam.CFrame.LookVector end
+        if UserInputService:IsKeyDown(Enum.KeyCode.A) then dir = dir - cam.CFrame.RightVector end
+        if UserInputService:IsKeyDown(Enum.KeyCode.D) then dir = dir + cam.CFrame.RightVector end
+        if UserInputService:IsKeyDown(Enum.KeyCode.Space) then dir = dir + Vector3.new(0,1,0) end
+        if UserInputService:IsKeyDown(Enum.KeyCode.LeftControl) then dir = dir - Vector3.new(0,1,0) end
+        flyBV.Velocity = dir.Magnitude > 0 and dir.Unit * speed or Vector3.zero
+        flyBG.CFrame   = cam.CFrame
+    end)
+end
+
+-- ─── Speed Bypass ─────────────────────────────────────────────────────────────
+
+local function applySpeed()
+    local char = player.Character
+    if not char then return end
+    local hum = char:FindFirstChildOfClass("Humanoid")
+    if hum then hum.WalkSpeed = State.walkSpeed end
+end
+
+local function setSpeedBypass(enabled)
+    State.speedBypassEnabled = enabled
+    if Connections.speedBypass then Connections.speedBypass:Disconnect() Connections.speedBypass = nil end
+    if enabled then
+        Connections.speedBypass = RunService.Heartbeat:Connect(applySpeed)
+    end
+end
+
+-- ─── Jump Bypass ──────────────────────────────────────────────────────────────
+
+local jumpBypassConn = nil
+
+local function applyJump()
+    local char = player.Character
+    if not char then return end
+    local hum = char:FindFirstChildOfClass("Humanoid")
+    if hum then hum.JumpPower = State.jumpPower end
+end
+
+local function setJumpBypass(enabled)
+    if jumpBypassConn then jumpBypassConn:Disconnect() jumpBypassConn = nil end
+    if enabled then
+        jumpBypassConn = RunService.Heartbeat:Connect(applyJump)
+    end
+end
+
+-- ─── Slide Bypass ─────────────────────────────────────────────────────────────
+
+local function setSlideBypass(enabled)
+    State.slideBypassEnabled = enabled
+    if Connections.slideBypass then Connections.slideBypass:Disconnect() Connections.slideBypass = nil end
+    if not enabled then return end
+
+    local sliding = false
+    Connections.slideBypass = UserInputService.InputBegan:Connect(function(input, gpe)
+        if gpe or sliding then return end
+        if input.KeyCode == Enum.KeyCode.LeftShift then
+            local char     = player.Character
+            local rootPart = char and char:FindFirstChild("HumanoidRootPart")
+            if not rootPart then return end
+            sliding = true
+            local bv         = Instance.new("BodyVelocity")
+            bv.Velocity      = rootPart.CFrame.LookVector * (State.walkSpeed * State.slideMultiplier)
+            bv.MaxForce      = Vector3.new(1e5, 0, 1e5)
+            bv.Parent        = rootPart
+            task.delay(0.35, function()
+                if bv and bv.Parent then bv:Destroy() end
+                sliding = false
+            end)
+        end
+    end)
+end
+
+-- ─── Orbit ────────────────────────────────────────────────────────────────────
+
+local function stopOrbit()
+    State.orbitEnabled = false
+    State.orbitTarget  = nil
+    if Connections.orbit then Connections.orbit:Disconnect() Connections.orbit = nil end
+    local char = player.Character
+    if char then
+        local hum = char:FindFirstChildOfClass("Humanoid")
+        if hum then hum.PlatformStand = false end
+    end
+    if bodyVelocity then bodyVelocity:Destroy() bodyVelocity = nil end
+    if bodyGyro     then bodyGyro:Destroy()     bodyGyro = nil     end
+end
+
+local function setOrbit(enabled)
+    State.orbitEnabled = enabled
+    if not enabled then stopOrbit() return end
+
+    local myRoot = player.Character and player.Character:FindFirstChild("HumanoidRootPart")
+    if not myRoot then State.orbitEnabled = false return end
+
+    local nearest, nearestDist = nil, math.huge
+    for _, p in ipairs(Players:GetPlayers()) do
+        if p ~= player and p.Character then
+            local root = p.Character:FindFirstChild("HumanoidRootPart")
+            if root then
+                local dist = (root.Position - myRoot.Position).Magnitude
+                if dist < nearestDist then nearestDist = dist nearest = p end
+            end
+        end
+    end
+
+    if not nearest then State.orbitEnabled = false return end
+    State.orbitTarget = nearest
+
+    local char     = player.Character
+    local rootPart = char and char:FindFirstChild("HumanoidRootPart")
+    local hum      = char and char:FindFirstChildOfClass("Humanoid")
+    if not rootPart or not hum then State.orbitEnabled = false return end
+
+    hum.PlatformStand = true
+
+    bodyVelocity = Instance.new("BodyVelocity")
+    bodyVelocity.MaxForce = Vector3.new(1e5, 1e5, 1e5)
+    bodyVelocity.Velocity = Vector3.zero
+    bodyVelocity.Parent   = rootPart
+
+    bodyGyro = Instance.new("BodyGyro")
+    bodyGyro.MaxTorque = Vector3.new(1e5, 1e5, 1e5)
+    bodyGyro.D         = 50
+    bodyGyro.CFrame    = rootPart.CFrame
+    bodyGyro.Parent    = rootPart
+
+    State.orbitAngle  = 0
+    Connections.orbit = RunService.RenderStepped:Connect(function(dt)
+        local target = State.orbitTarget
+        if not target or not target.Character then stopOrbit() return end
+        local targetRoot = target.Character:FindFirstChild("HumanoidRootPart")
+        if not targetRoot then stopOrbit() return end
+
+        State.orbitAngle += State.orbitSpeed * dt
+        local offset = Vector3.new(
+            math.cos(State.orbitAngle) * State.orbitRadius,
+            0,
+            math.sin(State.orbitAngle) * State.orbitRadius
+        )
+        bodyVelocity.Velocity = (targetRoot.Position + offset - rootPart.Position) * 10
+        bodyGyro.CFrame       = CFrame.lookAt(rootPart.Position, targetRoot.Position)
+    end)
+end
+
+-- ─── Void Spam ────────────────────────────────────────────────────────────────
+
+local function setVoidSpam(enabled)
+    State.voidSpamEnabled = enabled
+    if not enabled then 
+        voidSpamThread = nil
+        -- RagieBot: Teleport above player and shoot
+        local char = player.Character
+        if char then
+            local rootPart = char:FindFirstChild("HumanoidRootPart")
+            if rootPart then
+                -- Teleport above player
+                local abovePos = rootPart.Position + Vector3.new(0, 50, 0)
+                rootPart.CFrame = CFrame.new(abovePos, rootPart.Position)
+                task.wait(0.1)
+                
+                -- Simulate shooting downward
+                local function fireGun()
+                    local remoteEvent = game:GetService("ReplicatedStorage"):FindFirstChild("ShootGun") or 
+                                       game:GetService("Workspace"):FindFirstChild("ShootGun")
+                    if remoteEvent then
+                        remoteEvent:FireServer(rootPart.Position, (rootPart.Position - abovePos).Unit)
+                    end
+                end
+                fireGun()
+                showNotif("FATPIG GOT U")
+            end
+        end
+        return 
+    end
+    voidSpamThread = task.spawn(function()
+        local inVoid, savedCFrame = false, nil
+        while State.voidSpamEnabled do
+            local char     = player.Character
+            local rootPart = char and char:FindFirstChild("HumanoidRootPart")
+            if rootPart then
+                if not inVoid then
+                    savedCFrame     = rootPart.CFrame
+                    rootPart.CFrame = CFrame.new(0, -9999999, 0)
+                    inVoid          = true
+                    task.wait(0.07)
+                else
+                    rootPart.CFrame = savedCFrame
+                    inVoid          = false
+                    task.wait(0.14)
+                end
+            else
+                task.wait(0.1)
+            end
+        end
+    end)
+end
+
+
+-- ─── Anti-Aim ─────────────────────────────────────────────────────────────────
+
+local antiAimConn = nil
+
+local function setAntiAim(enabled)
+    State.antiAimEnabled = enabled
+    if antiAimConn then antiAimConn:Disconnect() antiAimConn = nil end
+    if not enabled then return end
+    local camera = game:GetService("Workspace").CurrentCamera
+    antiAimConn = RunService.RenderStepped:Connect(function()
+        local char = player.Character
+        if not char then return end
+        local hrp = char:FindFirstChild("HumanoidRootPart")
+        if not hrp then return end
+        local pitchRad = math.rad(State.antiAimPitch)
+        if State.antiAimMode == "up" then
+            camera.CFrame = CFrame.new(camera.CFrame.Position) * CFrame.Angles(math.rad(89), 0, 0)
+        elseif State.antiAimMode == "down" then
+            camera.CFrame = CFrame.new(camera.CFrame.Position) * CFrame.Angles(math.rad(-89), 0, 0)
+        elseif State.antiAimMode == "angle" then
+            local yaw = math.atan2(-hrp.CFrame.LookVector.X, -hrp.CFrame.LookVector.Z)
+            camera.CFrame = CFrame.new(camera.CFrame.Position) * CFrame.Angles(pitchRad, yaw, 0)
+        end
+    end)
+end
+
+-- ─── ESP ──────────────────────────────────────────────────────────────────────
+
+local function clearESP()
+    for _, obj in pairs(espObjects) do
+        if typeof(obj) == "Instance" then obj:Destroy()
+        elseif typeof(obj) == "RBXScriptConnection" then obj:Disconnect() end
+    end
+    espObjects = {}
+end
+
+local function createESP(target)
+    if not target.Character then return end
+    local rootPart = target.Character:FindFirstChild("HumanoidRootPart")
+    local hum      = target.Character:FindFirstChildOfClass("Humanoid")
+    if not rootPart or not hum then return end
+
+    local bb = Instance.new("BillboardGui")
+    bb.Size        = UDim2.new(0, 60, 0, 80)
+    bb.StudsOffset = Vector3.new(0, 3, 0)
+    bb.AlwaysOnTop = true
+    bb.Adornee     = rootPart
+    bb.Parent      = rootPart
+
+    local box = Instance.new("Frame")
+    box.Size                   = UDim2.new(1, 0, 0.8, 0)
+    box.BackgroundTransparency = 1
+    box.BorderSizePixel        = 0
+    box.Parent                 = bb
+    local bstroke = Instance.new("UIStroke", box)
+    bstroke.Color = Color3.fromRGB(80, 160, 255) bstroke.Thickness = 2
+
+    local hbg = Instance.new("Frame")
+    hbg.Size             = UDim2.new(1, 0, 0, 8)
+    hbg.Position         = UDim2.new(0, 0, 0.85, 0)
+    hbg.BackgroundColor3 = Color3.fromRGB(42, 50, 64)
+    hbg.BorderSizePixel  = 0
+    hbg.Parent           = bb
+
+    local hfill = Instance.new("Frame")
+    hfill.Size             = UDim2.new(hum.Health / hum.MaxHealth, 0, 1, 0)
+    hfill.BackgroundColor3 = Color3.fromRGB(80, 160, 255)
+    hfill.BorderSizePixel  = 0
+    hfill.Parent           = hbg
+
+    local nl = Instance.new("TextLabel")
+    nl.Size                   = UDim2.new(1, 0, 0, 14)
+    nl.Position               = UDim2.new(0, 0, 1, 2)
+    nl.BackgroundTransparency = 1
+    nl.TextColor3             = Color3.fromRGB(255, 255, 255)
+    nl.Font                   = Enum.Font.GothamBold
+    nl.TextScaled             = true
+    nl.Text                   = target.Name
+    nl.Parent                 = bb
+
+    local conn
+    conn = RunService.RenderStepped:Connect(function()
+        if not State.espEnabled or not target.Character or not hum.Parent then
+            bb:Destroy() conn:Disconnect() return
+        end
+        local pct = math.clamp(hum.Health / hum.MaxHealth, 0, 1)
+        hfill.Size             = UDim2.new(pct, 0, 1, 0)
+        hfill.BackgroundColor3 = Color3.fromRGB(255 * (1 - pct), 200 * pct, 0)
+    end)
+
+    table.insert(espObjects, bb)
+    table.insert(espObjects, conn)
+end
+
+local function setESP(enabled)
+    State.espEnabled = enabled
+    if not enabled then
+        clearESP()
+        if espPlayerAdded then espPlayerAdded:Disconnect() espPlayerAdded = nil end
+        return
+    end
+    for _, p in ipairs(Players:GetPlayers()) do
+        if p ~= player then createESP(p) end
+    end
+    espPlayerAdded = Players.PlayerAdded:Connect(function(p)
+        p.CharacterAdded:Connect(function()
+            task.wait(1)
+            if State.espEnabled then createESP(p) end
+        end)
+    end)
+end
+
+-- ─── Respawn Cleanup ──────────────────────────────────────────────────────────
+
+player.CharacterAdded:Connect(function(char)
+    State.noclipEnabled   = false
+    State.orbitEnabled    = false
+    for k, c in pairs(Connections) do
+        if c then c:Disconnect() end
+        Connections[k] = nil
+    end
+    local hum = char:WaitForChild("Humanoid")
+    hum.WalkSpeed = State.walkSpeed
+    task.wait(1)
+    if State.notifEnabled then setupTouchDetection() end
+end)
+
+-- ─── Build UI ─────────────────────────────────────────────────────────────────
+
+local function buildUI()
+
+    -- ── Combat Tab with Organized Boxes ────────────────────────────────────────
+    
+    -- Helper function to create boxed sections
+    local function makeBox(y, width, label)
+        local box = Instance.new("Frame")
+        box.Size             = UDim2.new(width, 0, 0, 130)
+        box.Position         = UDim2.new(0, 0, 0, y)
+        box.BackgroundColor3 = Color3.fromRGB(28, 32, 40)
+        box.BorderSizePixel  = 0
+        box.Parent           = pageHvH
+        Instance.new("UICorner", box).CornerRadius = UDim.new(0, 6)
+        
+        local stroke = Instance.new("UIStroke", box)
+        stroke.Color = Color3.fromRGB(65, 135, 245)
+        stroke.Thickness = 1
+        
+        local lblBox = Instance.new("TextLabel")
+        lblBox.Size                = UDim2.new(1, 0, 0, 20)
+        lblBox.Position            = UDim2.new(0, 0, 0, 0)
+        lblBox.BackgroundTransparency = 1
+        lblBox.Text                = label
+        lblBox.TextColor3          = Color3.fromRGB(65, 135, 245)
+        lblBox.Font                = Enum.Font.GothamBold
+        lblBox.TextSize            = 10
+        lblBox.TextXAlignment      = Enum.TextXAlignment.Center
+        lblBox.Parent              = box
+        
+        return box
+    end
+    
+    -- ROW 1: LEGIT & SILENT BOXES
+    local legitBox = makeBox(4, 0.48, "LEGIT")
+    legitBox.Position = UDim2.new(0, 4, 0, 4)
+    
+    local silentBox = makeBox(4, 0.48, "SILENT")
+    silentBox.Position = UDim2.new(0.52, 0, 0, 4)
+    
+    -- Legit: Follower slider
+    local followerVal = 50
+    local followerLbl = Instance.new("TextLabel")
+    followerLbl.Size                = UDim2.new(0.9, 0, 0, 14)
+    followerLbl.Position            = UDim2.new(0.05, 0, 0, 25)
+    followerLbl.BackgroundTransparency = 1
+    followerLbl.Text                = "Follower: 50"
+    followerLbl.TextColor3          = Color3.fromRGB(180, 180, 180)
+    followerLbl.Font                = Enum.Font.Gotham
+    followerLbl.TextSize            = 9
+    followerLbl.TextXAlignment      = Enum.TextXAlignment.Left
+    followerLbl.Parent              = legitBox
+    
+    local followerTrack = Instance.new("Frame")
+    followerTrack.Size             = UDim2.new(0.9, 0, 0, 6)
+    followerTrack.Position         = UDim2.new(0.05, 0, 0, 42)
+    followerTrack.BackgroundColor3 = Color3.fromRGB(38, 44, 56)
+    followerTrack.BorderSizePixel  = 0
+    followerTrack.Parent           = legitBox
+    Instance.new("UICorner", followerTrack).CornerRadius = UDim.new(0, 3)
+    
+    local followerFill = Instance.new("Frame")
+    followerFill.Size             = UDim2.new(0.5, 0, 1, 0)
+    followerFill.BackgroundColor3 = Color3.fromRGB(65, 135, 245)
+    followerFill.BorderSizePixel  = 0
+    followerFill.Parent           = followerTrack
+    Instance.new("UICorner", followerFill).CornerRadius = UDim.new(0, 3)
+    
+    local followerDragging = false
+    followerTrack.InputBegan:Connect(function(i)
+        if i.UserInputType == Enum.UserInputType.MouseButton1 or i.UserInputType == Enum.UserInputType.Touch then
+            followerDragging = true
+            local rel = math.clamp((i.Position.X - followerTrack.AbsolutePosition.X) / followerTrack.AbsoluteSize.X, 0, 1)
+            followerVal = math.floor(rel * 100)
+            followerFill.Size = UDim2.new(rel, 0, 1, 0)
+            local lockType = followerVal == 100 and "Hard Lock" or "Soft Lock"
+            followerLbl.Text = "Follower: " .. followerVal
+        end
+    end)
+    followerTrack.InputEnded:Connect(function(i)
+        if i.UserInputType == Enum.UserInputType.MouseButton1 or i.UserInputType == Enum.UserInputType.Touch then
+            followerDragging = false
+        end
+    end)
+    UserInputService.InputChanged:Connect(function(i)
+        if followerDragging and (i.UserInputType == Enum.UserInputType.MouseMovement or i.UserInputType == Enum.UserInputType.Touch) then
+            local rel = math.clamp((i.Position.X - followerTrack.AbsolutePosition.X) / followerTrack.AbsoluteSize.X, 0, 1)
+            followerVal = math.floor(rel * 100)
+            followerFill.Size = UDim2.new(rel, 0, 1, 0)
+            followerLbl.Text = "Follower: " .. followerVal
+        end
+    end)
+    
+    local silentEnabled = false
+    local silentRadius = 500
+    
+    local silentCheckbox = Instance.new("TextButton")
+    silentCheckbox.Size             = UDim2.new(0, 16, 0, 16)
+    silentCheckbox.Position         = UDim2.new(0.05, 0, 0, 27)
+    silentCheckbox.BackgroundColor3 = Color3.fromRGB(38, 44, 56)
+    silentCheckbox.BorderSizePixel  = 0
+    silentCheckbox.Text             = ""
+    silentCheckbox.Parent           = silentBox
+    Instance.new("UICorner", silentCheckbox).CornerRadius = UDim.new(0, 2)
+    
+    local silentLabel = Instance.new("TextLabel")
+    silentLabel.Size                = UDim2.new(0.7, 0, 0, 16)
+    silentLabel.Position            = UDim2.new(0.15, 0, 0, 27)
+    silentLabel.BackgroundTransparency = 1
+    silentLabel.Text                = "Enabled"
+    silentLabel.TextColor3          = Color3.fromRGB(180, 180, 180)
+    silentLabel.Font                = Enum.Font.Gotham
+    silentLabel.TextSize            = 9
+    silentLabel.TextXAlignment      = Enum.TextXAlignment.Left
+    silentLabel.Parent              = silentBox
+    
+    silentCheckbox.MouseButton1Click:Connect(function()
+        silentEnabled = not silentEnabled
+        silentCheckbox.BackgroundColor3 = silentEnabled and Color3.fromRGB(65, 135, 245) or Color3.fromRGB(38, 44, 56)
+        if silentEnabled then
+            silentCheckbox.Text = "✓"
+            silentCheckbox.TextColor3 = Color3.fromRGB(255, 255, 255)
+            silentCheckbox.TextSize = 11
+            showNotif("Silent Aimbot ON")
+        else
+            silentCheckbox.Text = ""
+            showNotif("Silent Aimbot OFF")
+        end
+    end)
+    
+    local silentRadiusLbl = Instance.new("TextLabel")
+    silentRadiusLbl.Size                = UDim2.new(0.9, 0, 0, 14)
+    silentRadiusLbl.Position            = UDim2.new(0.05, 0, 0, 50)
+    silentRadiusLbl.BackgroundTransparency = 1
+    silentRadiusLbl.Text                = "Radius: 500px"
+    silentRadiusLbl.TextColor3          = Color3.fromRGB(180, 180, 180)
+    silentRadiusLbl.Font                = Enum.Font.Gotham
+    silentRadiusLbl.TextSize            = 9
+    silentRadiusLbl.TextXAlignment      = Enum.TextXAlignment.Left
+    silentRadiusLbl.Parent              = silentBox
+    
+    local silentTrack = Instance.new("Frame")
+    silentTrack.Size             = UDim2.new(0.9, 0, 0, 6)
+    silentTrack.Position         = UDim2.new(0.05, 0, 0, 67)
+    silentTrack.BackgroundColor3 = Color3.fromRGB(38, 44, 56)
+    silentTrack.BorderSizePixel  = 0
+    silentTrack.Parent           = silentBox
+    Instance.new("UICorner", silentTrack).CornerRadius = UDim.new(0, 3)
+    
+    local silentFill = Instance.new("Frame")
+    silentFill.Size             = UDim2.new(0.5, 0, 1, 0)
+    silentFill.BackgroundColor3 = Color3.fromRGB(65, 135, 245)
+    silentFill.BorderSizePixel  = 0
+    silentFill.Parent           = silentTrack
+    Instance.new("UICorner", silentFill).CornerRadius = UDim.new(0, 3)
+    
+    local silentDragging = false
+    silentTrack.InputBegan:Connect(function(i)
+        if i.UserInputType == Enum.UserInputType.MouseButton1 or i.UserInputType == Enum.UserInputType.Touch then
+            silentDragging = true
+            local rel = math.clamp((i.Position.X - silentTrack.AbsolutePosition.X) / silentTrack.AbsoluteSize.X, 0, 1)
+            silentRadius = math.floor(10 + rel * 990)
+            silentFill.Size = UDim2.new(rel, 0, 1, 0)
+            silentRadiusLbl.Text = "Radius: " .. silentRadius .. "px"
+        end
+    end)
+    silentTrack.InputEnded:Connect(function(i)
+        if i.UserInputType == Enum.UserInputType.MouseButton1 or i.UserInputType == Enum.UserInputType.Touch then
+            silentDragging = false
+        end
+    end)
+    UserInputService.InputChanged:Connect(function(i)
+        if silentDragging and (i.UserInputType == Enum.UserInputType.MouseMovement or i.UserInputType == Enum.UserInputType.Touch) then
+            local rel = math.clamp((i.Position.X - silentTrack.AbsolutePosition.X) / silentTrack.AbsoluteSize.X, 0, 1)
+            silentRadius = math.floor(10 + rel * 990)
+            silentFill.Size = UDim2.new(rel, 0, 1, 0)
+            silentRadiusLbl.Text = "Radius: " .. silentRadius .. "px"
+        end
+    end)
+    
+    -- ROW 2: RAPID FIRE & RAGIEBOT
+    local rapidFireBox = makeBox(142, 0.48, "RAPID FIRE")
+    rapidFireBox.Position = UDim2.new(0, 4, 0, 142)
+    
+    local ragieBox = makeBox(142, 0.48, "RAGIEBOT")
+    ragieBox.Position = UDim2.new(0.52, 0, 0, 142)
+    
+    -- Rapid Fire
+    local rapidFireEnabled = false
+    local rapidFireCheckbox = Instance.new("TextButton")
+    rapidFireCheckbox.Size             = UDim2.new(0, 16, 0, 16)
+    rapidFireCheckbox.Position         = UDim2.new(0.05, 0, 0, 35)
+    rapidFireCheckbox.BackgroundColor3 = Color3.fromRGB(38, 44, 56)
+    rapidFireCheckbox.BorderSizePixel  = 0
+    rapidFireCheckbox.Text             = ""
+    rapidFireCheckbox.Parent           = rapidFireBox
+    Instance.new("UICorner", rapidFireCheckbox).CornerRadius = UDim.new(0, 2)
+    
+    local rapidFireLbl = Instance.new("TextLabel")
+    rapidFireLbl.Size                = UDim2.new(0.7, 0, 0, 16)
+    rapidFireLbl.Position            = UDim2.new(0.15, 0, 0, 35)
+    rapidFireLbl.BackgroundTransparency = 1
+    rapidFireLbl.Text                = "10x Speed"
+    rapidFireLbl.TextColor3          = Color3.fromRGB(180, 180, 180)
+    rapidFireLbl.Font                = Enum.Font.Gotham
+    rapidFireLbl.TextSize            = 9
+    rapidFireLbl.TextXAlignment      = Enum.TextXAlignment.Left
+    rapidFireLbl.Parent              = rapidFireBox
+    
+    -- Melee Speed in same box
+    local meleeRapidEnabled = false
+    local meleeRapidSpeed = 10
+    
+    local meleeRapidCheckbox = Instance.new("TextButton")
+    meleeRapidCheckbox.Size             = UDim2.new(0, 16, 0, 16)
+    meleeRapidCheckbox.Position         = UDim2.new(0.05, 0, 0, 55)
+    meleeRapidCheckbox.BackgroundColor3 = Color3.fromRGB(38, 44, 56)
+    meleeRapidCheckbox.BorderSizePixel  = 0
+    meleeRapidCheckbox.Text             = ""
+    meleeRapidCheckbox.Parent           = rapidFireBox
+    Instance.new("UICorner", meleeRapidCheckbox).CornerRadius = UDim.new(0, 2)
+    
+    local meleeRapidLbl = Instance.new("TextLabel")
+    meleeRapidLbl.Size                = UDim2.new(0.7, 0, 0, 16)
+    meleeRapidLbl.Position            = UDim2.new(0.15, 0, 0, 55)
+    meleeRapidLbl.BackgroundTransparency = 1
+    meleeRapidLbl.Text                = "Melee Speed"
+    meleeRapidLbl.TextColor3          = Color3.fromRGB(180, 180, 180)
+    meleeRapidLbl.Font                = Enum.Font.Gotham
+    meleeRapidLbl.TextSize            = 9
+    meleeRapidLbl.TextXAlignment      = Enum.TextXAlignment.Left
+    meleeRapidLbl.Parent              = rapidFireBox
+    
+    local meleeSpeedLbl = Instance.new("TextLabel")
+    meleeSpeedLbl.Size                = UDim2.new(0.9, 0, 0, 12)
+    meleeSpeedLbl.Position            = UDim2.new(0.05, 0, 0, 75)
+    meleeSpeedLbl.BackgroundTransparency = 1
+    meleeSpeedLbl.Text                = "1x ─────────────── 20x"
+    meleeSpeedLbl.TextColor3          = Color3.fromRGB(120, 120, 120)
+    meleeSpeedLbl.Font                = Enum.Font.Gotham
+    meleeSpeedLbl.TextSize            = 7
+    meleeSpeedLbl.TextXAlignment      = Enum.TextXAlignment.Center
+    meleeSpeedLbl.Parent              = rapidFireBox
+    
+    local meleeTrack = Instance.new("Frame")
+    meleeTrack.Size             = UDim2.new(0.85, 0, 0, 4)
+    meleeTrack.Position         = UDim2.new(0.05, 0, 0, 90)
+    meleeTrack.BackgroundColor3 = Color3.fromRGB(38, 44, 56)
+    meleeTrack.BorderSizePixel  = 0
+    meleeTrack.Parent           = rapidFireBox
+    Instance.new("UICorner", meleeTrack).CornerRadius = UDim.new(0, 2)
+    
+    local meleeFill = Instance.new("Frame")
+    meleeFill.Size             = UDim2.new(0.45, 0, 1, 0)
+    meleeFill.BackgroundColor3 = Color3.fromRGB(65, 135, 245)
+    meleeFill.BorderSizePixel  = 0
+    meleeFill.Parent           = meleeTrack
+    Instance.new("UICorner", meleeFill).CornerRadius = UDim.new(0, 2)
+    
+    local currentSpeedLbl = Instance.new("TextLabel")
+    currentSpeedLbl.Size                = UDim2.new(0.4, 0, 0, 12)
+    currentSpeedLbl.Position            = UDim2.new(0.6, 0, 0, 95)
+    currentSpeedLbl.BackgroundTransparency = 1
+    currentSpeedLbl.Text                = "10x"
+    currentSpeedLbl.TextColor3          = Color3.fromRGB(65, 135, 245)
+    currentSpeedLbl.Font                = Enum.Font.GothamBold
+    currentSpeedLbl.TextSize            = 9
+    currentSpeedLbl.TextXAlignment      = Enum.TextXAlignment.Left
+    currentSpeedLbl.Parent              = rapidFireBox
+    
+    local meleeDragging = false
+    meleeTrack.InputBegan:Connect(function(i)
+        if i.UserInputType == Enum.UserInputType.MouseButton1 or i.UserInputType == Enum.UserInputType.Touch then
+            meleeDragging = true
+            local rel = math.clamp((i.Position.X - meleeTrack.AbsolutePosition.X) / meleeTrack.AbsoluteSize.X, 0, 1)
+            meleeRapidSpeed = math.floor(1 + rel * 19)
+            meleeFill.Size = UDim2.new(rel, 0, 1, 0)
+            currentSpeedLbl.Text = meleeRapidSpeed .. "x"
+        end
+    end)
+    meleeTrack.InputEnded:Connect(function(i)
+        if i.UserInputType == Enum.UserInputType.MouseButton1 or i.UserInputType == Enum.UserInputType.Touch then
+            meleeDragging = false
+        end
+    end)
+    UserInputService.InputChanged:Connect(function(i)
+        if meleeDragging and (i.UserInputType == Enum.UserInputType.MouseMovement or i.UserInputType == Enum.UserInputType.Touch) then
+            local rel = math.clamp((i.Position.X - meleeTrack.AbsolutePosition.X) / meleeTrack.AbsoluteSize.X, 0, 1)
+            meleeRapidSpeed = math.floor(1 + rel * 19)
+            meleeFill.Size = UDim2.new(rel, 0, 1, 0)
+            currentSpeedLbl.Text = meleeRapidSpeed .. "x"
+        end
+    end)
+    
+    local meleeRapidConn = nil
+    meleeRapidCheckbox.MouseButton1Click:Connect(function()
+        meleeRapidEnabled = not meleeRapidEnabled
+        meleeRapidCheckbox.BackgroundColor3 = meleeRapidEnabled and Color3.fromRGB(65, 135, 245) or Color3.fromRGB(38, 44, 56)
+        if meleeRapidEnabled then
+            meleeRapidCheckbox.Text = "✓"
+            meleeRapidCheckbox.TextColor3 = Color3.fromRGB(255, 255, 255)
+            meleeRapidCheckbox.TextSize = 11
+            showNotif("Melee Speed ON (" .. meleeRapidSpeed .. "x)")
+            if meleeRapidConn then meleeRapidConn:Disconnect() end
+            meleeRapidConn = RunService.Heartbeat:Connect(function()
+                if not meleeRapidEnabled then return end
+                local char = player.Character
+                if not char then return end
+                local tool = char:FindFirstChildOfClass("Tool")
+                if tool and tool:FindFirstChild("Handle") then
+                    -- Check if it's a melee weapon
+                    local isMelee = tool.Name:lower():find("sword") or tool.Name:lower():find("knife") or 
+                                   tool.Name:lower():find("axe") or tool.Name:lower():find("hammer") or
+                                   tool.Name:lower():find("blade") or tool.Name:lower():find("scythe") or
+                                   tool.Name:lower():find("bat") or tool.Name:lower():find("club")
+                    
+                    if isMelee or not tool:FindFirstChild("Firing") then
+                        -- MELEE BYPASS 1: Disable attack cooldowns
+                        for _, obj in ipairs(tool:GetDescendants()) do
+                            if obj.Name:lower():find("cooldown") or obj.Name:lower():find("attackspeed") or obj.Name:lower():find("attackdelay") or obj.Name:lower():find("swingdelay") then
+                                if obj:IsA("NumberValue") or obj:IsA("IntValue") then
+                                    obj.Value = 0
+                                end
+                            end
+                        end
+                        
+                        -- MELEE BYPASS 2: Override melee properties
+                        if tool:FindFirstChild("AttackSpeed") then tool.AttackSpeed.Value = 0 end
+                        if tool:FindFirstChild("AttackDelay") then tool.AttackDelay.Value = 0 end
+                        if tool:FindFirstChild("SwingDelay") then tool.SwingDelay.Value = 0 end
+                        if tool:FindFirstChild("Cooldown") then tool.Cooldown.Value = 0 end
+                        if tool:FindFirstChild("LastAttack") then tool.LastAttack.Value = 0 end
+                        
+                        -- MELEE BYPASS 3: Spam all attack remotes
+                        local remotes = tool:FindFirstChild("Remotes") or tool
+                        for _, remote in ipairs(remotes:GetChildren()) do
+                            if remote:IsA("RemoteEvent") then
+                                for i = 1, meleeRapidSpeed do
+                                    pcall(function() 
+                                        remote:FireServer()
+                                        remote:FireServer(true)
+                                        remote:FireServer(player.Character.HumanoidRootPart.Position, player.Character.HumanoidRootPart.CFrame.LookVector)
+                                    end)
+                                end
+                            end
+                        end
+                        
+                        -- MELEE BYPASS 4: Continuous attack activation
+                        for i = 1, meleeRapidSpeed do
+                            pcall(function() tool:Activate() end)
+                        end
+                        
+                        -- MELEE BYPASS 5: Override damage properties
+                        for _, part in ipairs(tool:GetDescendants()) do
+                            if part.Name:lower():find("damage") then
+                                if part:IsA("NumberValue") or part:IsA("IntValue") then
+                                    part.Value = part.Value * 2
+                                end
+                            end
+                        end
+                        
+                        -- MELEE BYPASS 6: Force hit detection
+                        local humanoid = char:FindFirstChild("Humanoid")
+                        if humanoid then
+                            for _, v in ipairs(tool:GetDescendants()) do
+                                if v:IsA("RemoteEvent") then
+                                    pcall(function()
+                                        v:FireServer(humanoid, tool.Handle)
+                                    end)
+                                end
+                            end
+                        end
+                    end
+                end
+            end)
+        else
+            meleeRapidCheckbox.Text = ""
+            if meleeRapidConn then
+                meleeRapidConn:Disconnect()
+                meleeRapidConn = nil
+            end
+            showNotif("Melee Speed OFF")
+        end
+    end)
+    
+    local rapidFireConn = nil
+    rapidFireCheckbox.MouseButton1Click:Connect(function()
+        rapidFireEnabled = not rapidFireEnabled
+        rapidFireCheckbox.BackgroundColor3 = rapidFireEnabled and Color3.fromRGB(65, 135, 245) or Color3.fromRGB(38, 44, 56)
+        if rapidFireEnabled then
+            rapidFireCheckbox.Text = "✓"
+            rapidFireCheckbox.TextColor3 = Color3.fromRGB(255, 255, 255)
+            rapidFireCheckbox.TextSize = 11
+            showNotif("Rapid Fire ON (10x bypass)")
+            if rapidFireConn then rapidFireConn:Disconnect() end
+            rapidFireConn = RunService.Heartbeat:Connect(function()
+                if not rapidFireEnabled then return end
+                local char = player.Character
+                if not char then return end
+                local tool = char:FindFirstChildOfClass("Tool")
+                if tool and tool:FindFirstChild("Handle") then
+                    -- BYPASS 1: Disable all cooldowns
+                    for _, obj in ipairs(tool:GetDescendants()) do
+                        if obj.Name:lower():find("cooldown") or obj.Name:lower():find("firerate") or obj.Name:lower():find("delay") then
+                            if obj:IsA("NumberValue") or obj:IsA("IntValue") then
+                                obj.Value = 0
+                            end
+                        end
+                    end
+                    
+                    -- BYPASS 2: Override tool properties
+                    if tool:FindFirstChild("FireRate") then tool.FireRate.Value = 0 end
+                    if tool:FindFirstChild("Cooldown") then tool.Cooldown.Value = 0 end
+                    if tool:FindFirstChild("LastFired") then tool.LastFired.Value = 0 end
+                    if tool:FindFirstChild("FireSpeed") then tool.FireSpeed.Value = 999 end
+                    
+                    -- BYPASS 3: Spam all firing remotes
+                    local remotes = tool:FindFirstChild("Remotes") or tool
+                    for _, remote in ipairs(remotes:GetChildren()) do
+                        if remote:IsA("RemoteEvent") then
+                            for i = 1, 15 do
+                                pcall(function() 
+                                    remote:FireServer()
+                                    remote:FireServer(true)
+                                    remote:FireServer(player.Character.HumanoidRootPart.Position)
+                                end)
+                            end
+                        end
+                    end
+                    
+                    -- BYPASS 4: Direct tool activation spam
+                    pcall(function() tool:Activate() end)
+                    
+                    -- BYPASS 5: Patch weapon scripts
+                    if tool:FindFirstChild("GunScript") then
+                        local gs = tool.GunScript
+                        if gs:FindFirstChild("Cooldown") then gs.Cooldown.Value = 0 end
+                        if gs:FindFirstChild("Ammo") then gs.Ammo.Value = 999 end
+                    end
+                    
+                    -- BYPASS 6: Force fire with no limits
+                    local humanoid = char:FindFirstChild("Humanoid")
+                    if humanoid then
+                        for _, v in ipairs(tool:GetDescendants()) do
+                            if v:IsA("RemoteFunction") or v:IsA("RemoteEvent") then
+                                pcall(function()
+                                    if v:IsA("RemoteEvent") then
+                                        v:FireServer(humanoid.Health, true)
+                                    end
+                                end)
+                            end
+                        end
+                    end
+                end
+            end)
+        else
+            rapidFireCheckbox.Text = ""
+            if rapidFireConn then
+                rapidFireConn:Disconnect()
+                rapidFireConn = nil
+            end
+            showNotif("Rapid Fire OFF")
+        end
+    end)
+    
+    -- RagieBot (just shows it's active when void spam turns off)
+    local ragieStatusLbl = Instance.new("TextLabel")
+    ragieStatusLbl.Size                = UDim2.new(0.9, 0, 0, 50)
+    ragieStatusLbl.Position            = UDim2.new(0.05, 0, 0, 30)
+    ragieStatusLbl.BackgroundTransparency = 1
+    ragieStatusLbl.Text                = "⚡ Fires when\nVoid Spam OFF"
+    ragieStatusLbl.TextColor3          = Color3.fromRGB(255, 165, 0)
+    ragieStatusLbl.Font                = Enum.Font.GothamBold
+    ragieStatusLbl.TextSize            = 9
+    ragieStatusLbl.TextXAlignment      = Enum.TextXAlignment.Center
+    ragieStatusLbl.TextYAlignment      = Enum.TextYAlignment.Center
+    ragieStatusLbl.Parent              = ragieBox
+    
+    -- ROW 3: VOID & ORBIT
+    local voidBox = makeBox(280, 0.48, "VOID")
+    voidBox.Position = UDim2.new(0, 4, 0, 280)
+    
+    local orbitBox = makeBox(280, 0.48, "ORBIT")
+    orbitBox.Position = UDim2.new(0.52, 0, 0, 280)
+    
+    -- Void Spam
+    local voidCheckbox = Instance.new("TextButton")
+    voidCheckbox.Size             = UDim2.new(0, 16, 0, 16)
+    voidCheckbox.Position         = UDim2.new(0.05, 0, 0, 35)
+    voidCheckbox.BackgroundColor3 = Color3.fromRGB(38, 44, 56)
+    voidCheckbox.BorderSizePixel  = 0
+    voidCheckbox.Text             = ""
+    voidCheckbox.Parent           = voidBox
+    Instance.new("UICorner", voidCheckbox).CornerRadius = UDim.new(0, 2)
+    
+    local voidLbl = Instance.new("TextLabel")
+    voidLbl.Size                = UDim2.new(0.7, 0, 0, 16)
+    voidLbl.Position            = UDim2.new(0.15, 0, 0, 35)
+    voidLbl.BackgroundTransparency = 1
+    voidLbl.Text                = "Void Spam"
+    voidLbl.TextColor3          = Color3.fromRGB(180, 180, 180)
+    voidLbl.Font                = Enum.Font.Gotham
+    voidLbl.TextSize            = 9
+    voidLbl.TextXAlignment      = Enum.TextXAlignment.Left
+    voidLbl.Parent              = voidBox
+    
+    voidCheckbox.MouseButton1Click:Connect(function()
+        setVoidSpam(true)
+    end)
+    
+    -- Orbit
+    local orbitCheckbox = Instance.new("TextButton")
+    orbitCheckbox.Size             = UDim2.new(0, 16, 0, 16)
+    orbitCheckbox.Position         = UDim2.new(0.05, 0, 0, 35)
+    orbitCheckbox.BackgroundColor3 = Color3.fromRGB(38, 44, 56)
+    orbitCheckbox.BorderSizePixel  = 0
+    orbitCheckbox.Text             = ""
+    orbitCheckbox.Parent           = orbitBox
+    Instance.new("UICorner", orbitCheckbox).CornerRadius = UDim.new(0, 2)
+    
+    local orbitLbl = Instance.new("TextLabel")
+    orbitLbl.Size                = UDim2.new(0.7, 0, 0, 16)
+    orbitLbl.Position            = UDim2.new(0.15, 0, 0, 35)
+    orbitLbl.BackgroundTransparency = 1
+    orbitLbl.Text                = "Orbit"
+    orbitLbl.TextColor3          = Color3.fromRGB(180, 180, 180)
+    orbitLbl.Font                = Enum.Font.Gotham
+    orbitLbl.TextSize            = 9
+    orbitLbl.TextXAlignment      = Enum.TextXAlignment.Left
+    orbitLbl.Parent              = orbitBox
+    
+    orbitCheckbox.MouseButton1Click:Connect(function()
+        setOrbit(true)
+    end)
+    
+    -- ANTI-AIM (Full Width)
+    local aaBox = makeBox(418, 1, "ANTI-AIM")
+    aaBox.Position = UDim2.new(0, 0, 0, 418)
+    
+    local aaOpen = false
+    
+    local ragieDivider = Instance.new("Frame")
+    ragieDivider.Size             = UDim2.new(0.45, 0, 0, 1)
+    ragieDivider.Position         = UDim2.new(0, 0, 0, 72)
+    ragieDivider.BackgroundColor3 = Color3.fromRGB(50, 50, 50)
+    ragieDivider.BorderSizePixel  = 0
+    ragieDivider.Parent           = pageHvH
+    
+    local voidLabel = Instance.new("TextLabel")
+    voidLabel.Size                = UDim2.new(0.45, 0, 0, 20)
+    voidLabel.Position            = UDim2.new(0, 0, 0, 80)
+    voidLabel.BackgroundTransparency = 1
+    voidLabel.Text                = "VOID"
+    voidLabel.TextColor3          = Color3.fromRGB(65, 135, 245)
+    voidLabel.Font                = Enum.Font.GothamBold
+    voidLabel.TextSize            = 11
+    voidLabel.TextXAlignment      = Enum.TextXAlignment.Left
+    voidLabel.Parent              = pageHvH
+    
+    local voidDivider = Instance.new("Frame")
+    voidDivider.Size             = UDim2.new(0.45, 0, 0, 1)
+    voidDivider.Position         = UDim2.new(0, 0, 0, 102)
+    voidDivider.BackgroundColor3 = Color3.fromRGB(50, 50, 50)
+    voidDivider.BorderSizePixel  = 0
+    voidDivider.Parent           = pageHvH
+    
+    -- Custom void toggle (left column)
+    local voidToggle = Instance.new("TextButton")
+    voidToggle.Size             = UDim2.new(0.4, 0, 0, 24)
+    voidToggle.Position         = UDim2.new(0, 4, 0, 110)
+    voidToggle.BackgroundColor3 = Color3.fromRGB(38, 44, 56)
+    voidToggle.BorderSizePixel  = 0
+    voidToggle.Text             = "Void Spam"
+    voidToggle.TextColor3       = Color3.fromRGB(150, 150, 150)
+    voidToggle.Font             = Enum.Font.GothamBold
+    voidToggle.TextSize         = 10
+    voidToggle.Parent           = pageHvH
+    Instance.new("UICorner", voidToggle).CornerRadius = UDim.new(0, 4)
+    
+    local voidIndicator = Instance.new("Frame")
+    voidIndicator.Size             = UDim2.new(0, 10, 0, 10)
+    voidIndicator.Position         = UDim2.new(1, -16, 0.5, -5)
+    voidIndicator.BackgroundColor3 = Color3.fromRGB(100, 100, 100)
+    voidIndicator.BorderSizePixel  = 0
+    voidIndicator.Parent           = voidToggle
+    Instance.new("UICorner", voidIndicator).CornerRadius = UDim.new(1, 0)
+    
+    voidToggle.MouseButton1Click:Connect(function()
+        setVoidSpam(true)
+    end)
+    
+    -- RIGHT COLUMN: Orbit & Anti-Aim
+    local orbitLabel = Instance.new("TextLabel")
+    orbitLabel.Size                = UDim2.new(0.45, 0, 0, 20)
+    orbitLabel.Position            = UDim2.new(0.55, 0, 0, 50)
+    orbitLabel.BackgroundTransparency = 1
+    orbitLabel.Text                = "ORBIT"
+    orbitLabel.TextColor3          = Color3.fromRGB(65, 135, 245)
+    orbitLabel.Font                = Enum.Font.GothamBold
+    orbitLabel.TextSize            = 11
+    orbitLabel.TextXAlignment      = Enum.TextXAlignment.Left
+    orbitLabel.Parent              = pageHvH
+    
+    local orbitDivider = Instance.new("Frame")
+    orbitDivider.Size             = UDim2.new(0.45, 0, 0, 1)
+    orbitDivider.Position         = UDim2.new(0.55, 0, 0, 72)
+    orbitDivider.BackgroundColor3 = Color3.fromRGB(50, 50, 50)
+    orbitDivider.BorderSizePixel  = 0
+    orbitDivider.Parent           = pageHvH
+    
+    -- Custom orbit toggle (right column)
+    local orbitToggle = Instance.new("TextButton")
+    orbitToggle.Size             = UDim2.new(0.4, 0, 0, 24)
+    orbitToggle.Position         = UDim2.new(0.56, 0, 0, 80)
+    orbitToggle.BackgroundColor3 = Color3.fromRGB(38, 44, 56)
+    orbitToggle.BorderSizePixel  = 0
+    orbitToggle.Text             = "Orbit"
+    orbitToggle.TextColor3       = Color3.fromRGB(150, 150, 150)
+    orbitToggle.Font             = Enum.Font.GothamBold
+    orbitToggle.TextSize         = 10
+    orbitToggle.Parent           = pageHvH
+    Instance.new("UICorner", orbitToggle).CornerRadius = UDim.new(0, 4)
+    
+    local orbitIndicator = Instance.new("Frame")
+    orbitIndicator.Size             = UDim2.new(0, 10, 0, 10)
+    orbitIndicator.Position         = UDim2.new(1, -16, 0.5, -5)
+    orbitIndicator.BackgroundColor3 = Color3.fromRGB(100, 100, 100)
+    orbitIndicator.BorderSizePixel  = 0
+    orbitIndicator.Parent           = orbitToggle
+    Instance.new("UICorner", orbitIndicator).CornerRadius = UDim.new(1, 0)
+    
+    orbitToggle.MouseButton1Click:Connect(function()
+        setOrbit(true)
+    end)
+    
+    -- ANTI-AIM Section (Right Column)
+    local aaOpen = false
+
+    local aaHeader = Instance.new("TextButton")
+    aaHeader.Size             = UDim2.new(0.45, 0, 0, 30)
+    aaHeader.Position         = UDim2.new(0.55, 0, 0, 130)
+    aaHeader.BackgroundColor3 = Color3.fromRGB(34, 40, 52)
+    aaHeader.BorderSizePixel  = 0
+    aaHeader.Text             = "▶  ANTI-AIM   OFF"
+    aaHeader.TextColor3       = Color3.fromRGB(65, 135, 245)
+    aaHeader.Font             = Enum.Font.GothamBold
+    aaHeader.TextSize         = 12
+    aaHeader.TextXAlignment   = Enum.TextXAlignment.Left
+    aaHeader.Parent           = pageHvH
+
+    local aaBody = Instance.new("Frame")
+    aaBody.Size             = UDim2.new(0.45, 0, 0, 150)
+    aaBody.Position         = UDim2.new(0.55, 0, 0, 162)
+    aaBody.BackgroundColor3 = Color3.fromRGB(22, 27, 36)
+    aaBody.BorderSizePixel  = 0
+    aaBody.Visible          = false
+    aaBody.Parent           = pageHvH
+
+    -- Look Up button
+    local btnUp = Instance.new("TextButton")
+    btnUp.Size             = UDim2.new(0.48, 0, 0, 30)
+    btnUp.Position         = UDim2.new(0, 0, 0, 8)
+    btnUp.BackgroundColor3 = Color3.fromRGB(38, 44, 56)
+    btnUp.BorderSizePixel  = 0
+    btnUp.Text             = "LOOK UP"
+    btnUp.TextColor3       = Color3.fromRGB(180, 180, 180)
+    btnUp.Font             = Enum.Font.GothamBold
+    btnUp.TextSize         = 11
+    btnUp.Parent           = aaBody
+
+    -- Look Down button
+    local btnDown = Instance.new("TextButton")
+    btnDown.Size             = UDim2.new(0.48, 0, 0, 30)
+    btnDown.Position         = UDim2.new(0.52, 0, 0, 8)
+    btnDown.BackgroundColor3 = Color3.fromRGB(38, 44, 56)
+    btnDown.BorderSizePixel  = 0
+    btnDown.Text             = "LOOK DOWN"
+    btnDown.TextColor3       = Color3.fromRGB(180, 180, 180)
+    btnDown.Font             = Enum.Font.GothamBold
+    btnDown.TextSize         = 11
+    btnDown.Parent           = aaBody
+
+    -- Angle label
+    local aaAngleLbl = Instance.new("TextLabel")
+    aaAngleLbl.Size               = UDim2.new(1, 0, 0, 16)
+    aaAngleLbl.Position           = UDim2.new(0, 0, 0, 50)
+    aaAngleLbl.BackgroundTransparency = 1
+    aaAngleLbl.Text               = "Angle: 0°"
+    aaAngleLbl.TextColor3         = Color3.fromRGB(200, 200, 200)
+    aaAngleLbl.Font               = Enum.Font.Gotham
+    aaAngleLbl.TextSize           = 11
+    aaAngleLbl.TextXAlignment     = Enum.TextXAlignment.Left
+    aaAngleLbl.Parent             = aaBody
+
+    -- Angle track (-190 to 190)
+    local aaTrack = Instance.new("Frame")
+    aaTrack.Size             = UDim2.new(1, 0, 0, 10)
+    aaTrack.Position         = UDim2.new(0, 0, 0, 72)
+    aaTrack.BackgroundColor3 = Color3.fromRGB(38, 44, 56)
+    aaTrack.BorderSizePixel  = 0
+    aaTrack.Parent           = aaBody
+
+    local aaFill = Instance.new("Frame")
+    aaFill.Size             = UDim2.new(0.5, 0, 1, 0)
+    aaFill.BackgroundColor3 = Color3.fromRGB(65, 135, 245)
+    aaFill.BorderSizePixel  = 0
+    aaFill.Parent           = aaTrack
+
+    -- Center line marker
+    local aaCenter = Instance.new("Frame")
+    aaCenter.Size             = UDim2.new(0, 2, 1, 4)
+    aaCenter.Position         = UDim2.new(0.5, -1, 0, -2)
+    aaCenter.BackgroundColor3 = Color3.fromRGB(100, 100, 100)
+    aaCenter.BorderSizePixel  = 0
+    aaCenter.Parent           = aaTrack
+
+    -- Min/max labels
+    local aaMin = Instance.new("TextLabel")
+    aaMin.Size = UDim2.new(0, 30, 0, 14)
+    aaMin.Position = UDim2.new(0, 0, 0, 84)
+    aaMin.BackgroundTransparency = 1
+    aaMin.Text = "-190"
+    aaMin.TextColor3 = Color3.fromRGB(100, 100, 100)
+    aaMin.Font = Enum.Font.Gotham
+    aaMin.TextSize = 10
+    aaMin.TextXAlignment = Enum.TextXAlignment.Left
+    aaMin.Parent = aaBody
+
+    local aaMax = Instance.new("TextLabel")
+    aaMax.Size = UDim2.new(0, 30, 0, 14)
+    aaMax.Position = UDim2.new(1, -30, 0, 84)
+    aaMax.BackgroundTransparency = 1
+    aaMax.Text = "190"
+    aaMax.TextColor3 = Color3.fromRGB(100, 100, 100)
+    aaMax.Font = Enum.Font.Gotham
+    aaMax.TextSize = 10
+    aaMax.TextXAlignment = Enum.TextXAlignment.Right
+    aaMax.Parent = aaBody
+
+    -- Toggle AA on/off
+    local aaEnabled = false
+    local aaAngle = 0
+    local aaMode = "angle"
+
+    local function updateAAButtons()
+        btnUp.BackgroundColor3   = (aaMode == "up")    and Color3.fromRGB(65, 135, 245) or Color3.fromRGB(38, 44, 56)
+        btnUp.TextColor3         = (aaMode == "up")    and Color3.fromRGB(255, 255, 255) or Color3.fromRGB(180, 180, 180)
+        btnDown.BackgroundColor3 = (aaMode == "down")  and Color3.fromRGB(65, 135, 245) or Color3.fromRGB(38, 44, 56)
+        btnDown.TextColor3       = (aaMode == "down")  and Color3.fromRGB(255, 255, 255) or Color3.fromRGB(180, 180, 180)
+    end
+
+    btnUp.MouseButton1Click:Connect(function()
+        aaMode = (aaMode == "up") and "angle" or "up"
+        State.antiAimMode = aaMode
+        updateAAButtons()
+    end)
+
+    btnDown.MouseButton1Click:Connect(function()
+        aaMode = (aaMode == "down") and "angle" or "down"
+        State.antiAimMode = aaMode
+        updateAAButtons()
+    end)
+
+    -- Angle slider drag
+    local aaDragging = false
+    aaTrack.InputBegan:Connect(function(i)
+        if i.UserInputType == Enum.UserInputType.MouseButton1 or i.UserInputType == Enum.UserInputType.Touch then
+            aaDragging = true
+            local rel = math.clamp((i.Position.X - aaTrack.AbsolutePosition.X) / aaTrack.AbsoluteSize.X, 0, 1)
+            aaAngle = math.floor(-190 + rel * 380 + 0.5)
+            State.antiAimPitch = aaAngle
+            aaFill.Size = UDim2.new(rel, 0, 1, 0)
+            aaAngleLbl.Text = "Angle: " .. aaAngle .. "°"
+        end
+    end)
+    aaTrack.InputEnded:Connect(function(i)
+        if i.UserInputType == Enum.UserInputType.MouseButton1 or i.UserInputType == Enum.UserInputType.Touch then
+            aaDragging = false
+        end
+    end)
+    UserInputService.InputChanged:Connect(function(i)
+        if aaDragging and (i.UserInputType == Enum.UserInputType.MouseMovement or i.UserInputType == Enum.UserInputType.Touch) then
+            local rel = math.clamp((i.Position.X - aaTrack.AbsolutePosition.X) / aaTrack.AbsoluteSize.X, 0, 1)
+            aaAngle = math.floor(-190 + rel * 380 + 0.5)
+            State.antiAimPitch = aaAngle
+            aaFill.Size = UDim2.new(rel, 0, 1, 0)
+            aaAngleLbl.Text = "Angle: " .. aaAngle .. "°"
+        end
+    end)
+
+    -- Header click: toggle open/close and enable/disable
+    aaHeader.MouseButton1Click:Connect(function()
+        aaOpen = not aaOpen
+        aaBody.Visible = aaOpen
+        aaEnabled = aaOpen
+        State.antiAimEnabled = aaEnabled
+        State.antiAimMode = aaMode
+        aaHeader.Text = (aaOpen and "▼  ANTI-AIM   ON" or "▶  ANTI-AIM   OFF")
+        aaHeader.TextColor3 = aaOpen and Color3.fromRGB(80, 160, 255) or Color3.fromRGB(65, 135, 245)
+        setAntiAim(aaEnabled)
+    end)
+
+    -- ── Movement Tab — Two-Column Layout ────────────────────────────────────
+    -- Column containers
+    local colGap   = 8
+    local colW     = UDim2.new(0.5, -(colGap/2 + 1), 1, 0)
+    local leftColX = 0
+    local rightColX = 0.5
+
+    -- ── Helper: make a card panel ────────────────────────────────────────────
+    local function makeCard(yPos, height, parent)
+        local card = Instance.new("Frame")
+        card.Size             = UDim2.new(1, 0, 0, height)
+        card.Position         = UDim2.new(0, 0, 0, yPos)
+        card.BackgroundColor3 = Color3.fromRGB(24, 29, 40)
+        card.BorderSizePixel  = 0
+        card.Parent           = parent
+        Instance.new("UICorner", card).CornerRadius = UDim.new(0, 6)
+        local stroke = Instance.new("UIStroke", card)
+        stroke.Color     = Color3.fromRGB(42, 50, 66)
+        stroke.Thickness  = 1
+        return card
+    end
+
+    -- ── Helper: card label header ─────────────────────────────────────────────
+    local function makeCardLabel(text, card)
+        local lbl = Instance.new("TextLabel")
+        lbl.Size               = UDim2.new(1, -12, 0, 20)
+        lbl.Position           = UDim2.new(0, 10, 0, 6)
+        lbl.BackgroundTransparency = 1
+        lbl.Text               = text
+        lbl.TextColor3         = Color3.fromRGB(65, 135, 245)
+        lbl.Font               = Enum.Font.GothamBold
+        lbl.TextSize           = 11
+        lbl.TextXAlignment     = Enum.TextXAlignment.Left
+        lbl.Parent             = card
+    end
+
+    -- ── Helper: inline slider inside a card ──────────────────────────────────
+    local function makeCardSlider(card, yPos, minVal, maxVal, defaultRatio, accentColor, callback)
+        local track = Instance.new("Frame")
+        track.Size             = UDim2.new(1, -20, 0, 8)
+        track.Position         = UDim2.new(0, 10, 0, yPos)
+        track.BackgroundColor3 = Color3.fromRGB(36, 43, 58)
+        track.BorderSizePixel  = 0
+        track.Parent           = card
+        Instance.new("UICorner", track).CornerRadius = UDim.new(1, 0)
+
+        local fill = Instance.new("Frame")
+        fill.Size             = UDim2.new(defaultRatio, 0, 1, 0)
+        fill.BackgroundColor3 = accentColor
+        fill.BorderSizePixel  = 0
+        fill.Parent           = track
+        Instance.new("UICorner", fill).CornerRadius = UDim.new(1, 0)
+
+        local knob = Instance.new("Frame")
+        knob.Size             = UDim2.new(0, 12, 0, 12)
+        knob.Position         = UDim2.new(defaultRatio, -6, 0.5, -6)
+        knob.BackgroundColor3 = Color3.fromRGB(220, 230, 255)
+        knob.BorderSizePixel  = 0
+        knob.Parent           = track
+        Instance.new("UICorner", knob).CornerRadius = UDim.new(1, 0)
+
+        local dragging = false
+        local function update(x)
+            local ratio = math.clamp((x - track.AbsolutePosition.X) / track.AbsoluteSize.X, 0, 1)
+            fill.Size     = UDim2.new(ratio, 0, 1, 0)
+            knob.Position = UDim2.new(ratio, -6, 0.5, -6)
+            local val = math.floor(minVal + ratio * (maxVal - minVal) + 0.5)
+            callback(ratio, val)
+        end
+        track.InputBegan:Connect(function(i)
+            if i.UserInputType == Enum.UserInputType.MouseButton1 or i.UserInputType == Enum.UserInputType.Touch then
+                dragging = true update(i.Position.X)
+            end
+        end)
+        track.InputEnded:Connect(function(i)
+            if i.UserInputType == Enum.UserInputType.MouseButton1 or i.UserInputType == Enum.UserInputType.Touch then dragging = false end
+        end)
+        UserInputService.InputChanged:Connect(function(i)
+            if dragging and (i.UserInputType == Enum.UserInputType.MouseMovement or i.UserInputType == Enum.UserInputType.Touch) then
+                update(i.Position.X)
+            end
+        end)
+        return fill
+    end
+
+    -- ── Helper: pill toggle inside a card ────────────────────────────────────
+    local function makeCardToggle(card, yPos, label, callback)
+        local row = Instance.new("TextButton")
+        row.Size             = UDim2.new(1, -20, 0, 28)
+        row.Position         = UDim2.new(0, 10, 0, yPos)
+        row.BackgroundColor3 = Color3.fromRGB(30, 36, 50)
+        row.BorderSizePixel  = 0
+        row.Text             = ""
+        row.AutoButtonColor  = false
+        row.Parent           = card
+        Instance.new("UICorner", row).CornerRadius = UDim.new(0, 5)
+
+        local lbl = Instance.new("TextLabel")
+        lbl.Size               = UDim2.new(1, -54, 1, 0)
+        lbl.Position           = UDim2.new(0, 10, 0, 0)
+        lbl.BackgroundTransparency = 1
+        lbl.Text               = label
+        lbl.TextColor3         = Color3.fromRGB(180, 180, 180)
+        lbl.Font               = Enum.Font.GothamBold
+        lbl.TextSize           = 11
+        lbl.TextXAlignment     = Enum.TextXAlignment.Left
+        lbl.Parent             = row
+
+        local pill = Instance.new("Frame")
+        pill.Size             = UDim2.new(0, 32, 0, 16)
+        pill.Position         = UDim2.new(1, -42, 0.5, -8)
+        pill.BackgroundColor3 = Color3.fromRGB(48, 56, 72)
+        pill.BorderSizePixel  = 0
+        pill.Parent           = row
+        Instance.new("UICorner", pill).CornerRadius = UDim.new(1, 0)
+
+        local dot = Instance.new("Frame")
+        dot.Size             = UDim2.new(0, 12, 0, 12)
+        dot.Position         = UDim2.new(0, 2, 0.5, -6)
+        dot.BackgroundColor3 = Color3.fromRGB(120, 120, 120)
+        dot.BorderSizePixel  = 0
+        dot.Parent           = pill
+        Instance.new("UICorner", dot).CornerRadius = UDim.new(1, 0)
+
+        local ts     = game:GetService("TweenService")
+        local active = false
+        row.MouseButton1Click:Connect(function()
+            active = not active
+            lbl.TextColor3 = active and Color3.fromRGB(255,255,255) or Color3.fromRGB(180,180,180)
+            ts:Create(pill, TweenInfo.new(0.15), { BackgroundColor3 = active and Color3.fromRGB(30,90,200) or Color3.fromRGB(48,56,72) }):Play()
+            ts:Create(dot,  TweenInfo.new(0.15), {
+                Position         = active and UDim2.new(0,18,0.5,-6) or UDim2.new(0,2,0.5,-6),
+                BackgroundColor3 = active and Color3.fromRGB(80,160,255) or Color3.fromRGB(120,120,120)
+            }):Play()
+            callback(active)
+        end)
+        return row
+    end
+
+    -- ─────────────────────────────────────────────────────────────────────────
+    -- LEFT COLUMN
+    -- ─────────────────────────────────────────────────────────────────────────
+    local leftCol = Instance.new("Frame")
+    leftCol.Size             = UDim2.new(0.5, -5, 0, 600)
+    leftCol.Position         = UDim2.new(0, 0, 0, 0)
+    leftCol.BackgroundTransparency = 1
+    leftCol.BorderSizePixel  = 0
+    leftCol.Parent           = pageMovement
+
+    -- ── WALK SPEED card ───────────────────────────────────────────────────────
+    local speedCard = makeCard(0, 92, leftCol)
+    makeCardLabel("WALK SPEED", speedCard)
+
+    local sValLbl = Instance.new("TextLabel")
+    sValLbl.Size               = UDim2.new(1, -20, 0, 16)
+    sValLbl.Position           = UDim2.new(0, 10, 0, 26)
+    sValLbl.BackgroundTransparency = 1
+    sValLbl.Text               = "16  (BASE)"
+    sValLbl.TextColor3         = Color3.fromRGB(65, 135, 245)
+    sValLbl.Font               = Enum.Font.GothamBold
+    sValLbl.TextSize           = 13
+    sValLbl.TextXAlignment     = Enum.TextXAlignment.Left
+    sValLbl.Parent             = speedCard
+
+    local sBadge = Instance.new("TextLabel")
+    sBadge.Size               = UDim2.new(0, 36, 0, 14)
+    sBadge.Position           = UDim2.new(1, -46, 0, 28)
+    sBadge.BackgroundColor3   = Color3.fromRGB(30, 90, 200)
+    sBadge.BorderSizePixel    = 0
+    sBadge.Text               = "BASE"
+    sBadge.TextColor3         = Color3.fromRGB(200, 220, 255)
+    sBadge.Font               = Enum.Font.GothamBold
+    sBadge.TextSize           = 9
+    sBadge.Parent             = speedCard
+    Instance.new("UICorner", sBadge).CornerRadius = UDim.new(0, 3)
+
+    local BASE_SPEED, MIN_SPEED, MAX_SPEED = 16, 2, 150
+    local sDragging = false
+    local speedFill = makeCardSlider(speedCard, 52, MIN_SPEED, MAX_SPEED, 0.5, Color3.fromRGB(65, 135, 245), function(ratio, val)
+        State.walkSpeed = val
+        setSpeedBypass(true)
+        if math.abs(ratio - 0.5) < 0.02 then
+            sValLbl.Text               = "16  (BASE)"
+            sValLbl.TextColor3         = Color3.fromRGB(65, 135, 245)
+            sBadge.Text                = "BASE"
+            sBadge.BackgroundColor3    = Color3.fromRGB(30, 90, 200)
+            speedFill.BackgroundColor3 = Color3.fromRGB(65, 135, 245)
+        elseif ratio < 0.5 then
+            sValLbl.Text               = val .. "  (SLOW)"
+            sValLbl.TextColor3         = Color3.fromRGB(255, 110, 80)
+            sBadge.Text                = "SLOW"
+            sBadge.BackgroundColor3    = Color3.fromRGB(160, 40, 40)
+            speedFill.BackgroundColor3 = Color3.fromRGB(220, 80, 80)
+        else
+            sValLbl.Text               = val .. "  (FAST)"
+            sValLbl.TextColor3         = Color3.fromRGB(80, 210, 140)
+            sBadge.Text                = "FAST"
+            sBadge.BackgroundColor3    = Color3.fromRGB(30, 120, 70)
+            speedFill.BackgroundColor3 = Color3.fromRGB(60, 180, 100)
+        end
+    end)
+
+    local sHintLbl = Instance.new("TextLabel")
+    sHintLbl.Size               = UDim2.new(1, -20, 0, 12)
+    sHintLbl.Position           = UDim2.new(0, 10, 0, 74)
+    sHintLbl.BackgroundTransparency = 1
+    sHintLbl.Text               = "2 ◀─────────────────▶ 150"
+    sHintLbl.TextColor3         = Color3.fromRGB(70, 80, 100)
+    sHintLbl.Font               = Enum.Font.Code
+    sHintLbl.TextSize           = 9
+    sHintLbl.TextXAlignment     = Enum.TextXAlignment.Left
+    sHintLbl.Parent             = speedCard
+
+    -- ── JUMP POWER card ───────────────────────────────────────────────────────
+    local jumpCard = makeCard(100, 92, leftCol)
+    makeCardLabel("JUMP POWER", jumpCard)
+
+    local jValLbl = Instance.new("TextLabel")
+    jValLbl.Size               = UDim2.new(1, -20, 0, 16)
+    jValLbl.Position           = UDim2.new(0, 10, 0, 26)
+    jValLbl.BackgroundTransparency = 1
+    jValLbl.Text               = "50  (BASE)"
+    jValLbl.TextColor3         = Color3.fromRGB(65, 135, 245)
+    jValLbl.Font               = Enum.Font.GothamBold
+    jValLbl.TextSize           = 13
+    jValLbl.TextXAlignment     = Enum.TextXAlignment.Left
+    jValLbl.Parent             = jumpCard
+
+    local jBadge = Instance.new("TextLabel")
+    jBadge.Size               = UDim2.new(0, 36, 0, 14)
+    jBadge.Position           = UDim2.new(1, -46, 0, 28)
+    jBadge.BackgroundColor3   = Color3.fromRGB(30, 90, 200)
+    jBadge.BorderSizePixel    = 0
+    jBadge.Text               = "BASE"
+    jBadge.TextColor3         = Color3.fromRGB(200, 220, 255)
+    jBadge.Font               = Enum.Font.GothamBold
+    jBadge.TextSize           = 9
+    jBadge.Parent             = jumpCard
+    Instance.new("UICorner", jBadge).CornerRadius = UDim.new(0, 3)
+
+    local BASE_JUMP, MIN_JUMP, MAX_JUMP = 50, 5, 300
+    local jDragging = false
+    local jumpFill = makeCardSlider(jumpCard, 52, MIN_JUMP, MAX_JUMP, 0.5, Color3.fromRGB(65, 135, 245), function(ratio, val)
+        State.jumpPower = val
+        setJumpBypass(true)
+        if math.abs(ratio - 0.5) < 0.02 then
+            jValLbl.Text               = "50  (BASE)"
+            jValLbl.TextColor3         = Color3.fromRGB(65, 135, 245)
+            jBadge.Text                = "BASE"
+            jBadge.BackgroundColor3    = Color3.fromRGB(30, 90, 200)
+            jumpFill.BackgroundColor3  = Color3.fromRGB(65, 135, 245)
+        elseif ratio < 0.5 then
+            jValLbl.Text               = val .. "  (LOW)"
+            jValLbl.TextColor3         = Color3.fromRGB(255, 110, 80)
+            jBadge.Text                = "LOW"
+            jBadge.BackgroundColor3    = Color3.fromRGB(160, 40, 40)
+            jumpFill.BackgroundColor3  = Color3.fromRGB(220, 80, 80)
+        else
+            jValLbl.Text               = val .. "  (HIGH)"
+            jValLbl.TextColor3         = Color3.fromRGB(80, 210, 140)
+            jBadge.Text                = "HIGH"
+            jBadge.BackgroundColor3    = Color3.fromRGB(30, 120, 70)
+            jumpFill.BackgroundColor3  = Color3.fromRGB(60, 180, 100)
+        end
+    end)
+
+    local jHintLbl = Instance.new("TextLabel")
+    jHintLbl.Size               = UDim2.new(1, -20, 0, 12)
+    jHintLbl.Position           = UDim2.new(0, 10, 0, 74)
+    jHintLbl.BackgroundTransparency = 1
+    jHintLbl.Text               = "5 ◀─────────────────▶ 300"
+    jHintLbl.TextColor3         = Color3.fromRGB(70, 80, 100)
+    jHintLbl.Font               = Enum.Font.Code
+    jHintLbl.TextSize           = 9
+    jHintLbl.TextXAlignment     = Enum.TextXAlignment.Left
+    jHintLbl.Parent             = jumpCard
+
+    -- ── SLIDE BYPASS card ─────────────────────────────────────────────────────
+    local slideCard = makeCard(200, 92, leftCol)
+    makeCardLabel("SLIDE BYPASS", slideCard)
+
+    local slideHintLbl = Instance.new("TextLabel")
+    slideHintLbl.Size               = UDim2.new(1, -20, 0, 14)
+    slideHintLbl.Position           = UDim2.new(0, 10, 0, 24)
+    slideHintLbl.BackgroundTransparency = 1
+    slideHintLbl.Text               = "LeftShift to trigger"
+    slideHintLbl.TextColor3         = Color3.fromRGB(100, 110, 130)
+    slideHintLbl.Font               = Enum.Font.Code
+    slideHintLbl.TextSize           = 10
+    slideHintLbl.TextXAlignment     = Enum.TextXAlignment.Left
+    slideHintLbl.Parent             = slideCard
+
+    local slBoostLbl = Instance.new("TextLabel")
+    slBoostLbl.Size               = UDim2.new(1, -20, 0, 14)
+    slBoostLbl.Position           = UDim2.new(0, 10, 0, 40)
+    slBoostLbl.BackgroundTransparency = 1
+    slBoostLbl.Text               = "Boost: 1x"
+    slBoostLbl.TextColor3         = Color3.fromRGB(65, 135, 245)
+    slBoostLbl.Font               = Enum.Font.GothamBold
+    slBoostLbl.TextSize           = 11
+    slBoostLbl.TextXAlignment     = Enum.TextXAlignment.Left
+    slBoostLbl.Parent             = slideCard
+
+    makeCardSlider(slideCard, 60, 1, 5, 0, Color3.fromRGB(65, 135, 245), function(ratio, val)
+        local realVal = math.max(1, val)
+        slBoostLbl.Text = "Boost: " .. realVal .. "x"
+        State.slideMultiplier = realVal
+        if realVal > 1 then
+            if not State.slideBypassEnabled then setSlideBypass(true) end
+        else
+            if State.slideBypassEnabled then setSlideBypass(false) end
+        end
+    end)
+
+    local slideStatusLbl = Instance.new("TextLabel")
+    slideStatusLbl.Size               = UDim2.new(1, -20, 0, 12)
+    slideStatusLbl.Position           = UDim2.new(0, 10, 0, 74)
+    slideStatusLbl.BackgroundTransparency = 1
+    slideStatusLbl.Text               = "status: off — drag above 1x"
+    slideStatusLbl.TextColor3         = Color3.fromRGB(70, 80, 100)
+    slideStatusLbl.Font               = Enum.Font.Code
+    slideStatusLbl.TextSize           = 9
+    slideStatusLbl.TextXAlignment     = Enum.TextXAlignment.Left
+    slideStatusLbl.Parent             = slideCard
+
+    local _origSetSlideBypass = setSlideBypass
+    setSlideBypass = function(enabled)
+        _origSetSlideBypass(enabled)
+        slideStatusLbl.Text       = enabled and "status: ON" or "status: off — drag above 1x"
+        slideStatusLbl.TextColor3 = enabled and Color3.fromRGB(80, 160, 255) or Color3.fromRGB(70, 80, 100)
+    end
+
+    -- ─────────────────────────────────────────────────────────────────────────
+    -- RIGHT COLUMN
+    -- ─────────────────────────────────────────────────────────────────────────
+    local rightCol = Instance.new("Frame")
+    rightCol.Size             = UDim2.new(0.5, -5, 0, 600)
+    rightCol.Position         = UDim2.new(0.5, 5, 0, 0)
+    rightCol.BackgroundTransparency = 1
+    rightCol.BorderSizePixel  = 0
+    rightCol.Parent           = pageMovement
+
+    -- ── MOVEMENT TOGGLES card ─────────────────────────────────────────────────
+    local extCard = makeCard(0, 136, rightCol)
+    makeCardLabel("EXTRAS", extCard)
+
+    makeCardToggle(extCard, 24, "Noclip", function(en)
+        setNoclip(en)
+        showNotif("Noclip " .. (en and "ON" or "OFF"))
+    end)
+
+    makeCardToggle(extCard, 58, "Fly", function(en)
+        setFly(en)
+        showNotif("Fly " .. (en and "ON" or "OFF"))
+    end)
+
+    makeCardToggle(extCard, 92, "ESP", function(en)
+        setESP(en)
+        showNotif("ESP " .. (en and "ON" or "OFF"))
+    end)
+
+    -- ── INFINITE JUMP card ────────────────────────────────────────────────────
+    local ijCard = makeCard(144, 56, rightCol)
+    makeCardLabel("INFINITE JUMP", ijCard)
+
+    local ijEnabled = false
+    local ijConn    = nil
+
+    local function setInfiniteJump(enabled)
+        ijEnabled = enabled
+        if ijConn then ijConn:Disconnect() ijConn = nil end
+        if enabled then
+            ijConn = UserInputService.JumpRequest:Connect(function()
+                local char = player.Character
+                local hum  = char and char:FindFirstChildOfClass("Humanoid")
+                if hum then hum:ChangeState(Enum.HumanoidStateType.Jumping) end
+            end)
+            showNotif("Infinite Jump ON")
+        else
+            showNotif("Infinite Jump OFF")
+        end
+    end
+
+    makeCardToggle(ijCard, 24, "Infinite Jump", function(en)
+        setInfiniteJump(en)
+    end)
+
+    -- ── World Tab ────────────────────────────────────────────────────────────
+    makeLabel("SKYBOX", 4, pageWorld)
+    makeDivider(26, pageWorld)
+
+    local skyboxOptions = {
+        { name = "Default",  id = nil },
+        { name = "Bloxburg", id = "rbxassetid://185283910" },
+        { name = "Night",    id = "rbxassetid://1013856784" },
+        { name = "Sunset",   id = "rbxassetid://159451640" },
+        { name = "Space",    id = "rbxassetid://165867978" },
+        { name = "Fog",      id = "rbxassetid://151753299" },
+    }
+
+    local skyboxGrid = Instance.new("Frame")
+    skyboxGrid.Size             = UDim2.new(1, 0, 0, 72)
+    skyboxGrid.Position         = UDim2.new(0, 0, 0, 32)
+    skyboxGrid.BackgroundTransparency = 1
+    skyboxGrid.BorderSizePixel  = 0
+    skyboxGrid.Parent           = pageWorld
+
+    local skyBtns = {}
+    local skyCols = 3
+    local skyBtnW = 88
+    local skyBtnH = 28
+    local skyGap  = 4
+
+    local function applySkybox(option)
+        local lighting = game:GetService("Lighting")
+        for _, obj in ipairs(lighting:GetChildren()) do
+            if obj:IsA("Sky") then obj:Destroy() end
+        end
+        for _, b in pairs(skyBtns) do
+            b.BackgroundColor3 = Color3.fromRGB(32, 38, 50)
+            b.TextColor3       = Color3.fromRGB(180, 180, 180)
+        end
+        if skyBtns[option.name] then
+            skyBtns[option.name].BackgroundColor3 = Color3.fromRGB(65, 135, 245)
+            skyBtns[option.name].TextColor3       = Color3.fromRGB(255, 255, 255)
+        end
+        if option.id == nil then showNotif("Skybox: Default") return end
+        local sky = Instance.new("Sky")
+        sky.SkyboxBk = option.id sky.SkyboxDn = option.id sky.SkyboxFt = option.id
+        sky.SkyboxLf = option.id sky.SkyboxRt = option.id sky.SkyboxUp = option.id
+        sky.Parent   = lighting
+        showNotif("Skybox: " .. option.name)
+    end
+
+    for idx, opt in ipairs(skyboxOptions) do
+        local col = (idx - 1) % skyCols
+        local row = math.floor((idx - 1) / skyCols)
+        local sb = Instance.new("TextButton")
+        sb.Size             = UDim2.new(0, skyBtnW, 0, skyBtnH)
+        sb.Position         = UDim2.new(0, col * (skyBtnW + skyGap), 0, row * (skyBtnH + skyGap))
+        sb.BackgroundColor3 = Color3.fromRGB(32, 38, 50)
+        sb.BorderSizePixel  = 0
+        sb.Text             = opt.name
+        sb.TextColor3       = Color3.fromRGB(180, 180, 180)
+        sb.Font             = Enum.Font.GothamBold
+        sb.TextSize         = 10
+        sb.Parent           = skyboxGrid
+        Instance.new("UICorner", sb).CornerRadius = UDim.new(0, 4)
+        skyBtns[opt.name] = sb
+        local capturedOpt = opt
+        sb.MouseButton1Click:Connect(function() applySkybox(capturedOpt) end)
+    end
+
+    -- Custom skybox ID
+    local customSkyLbl = Instance.new("TextLabel")
+    customSkyLbl.Size               = UDim2.new(1, 0, 0, 16)
+    customSkyLbl.Position           = UDim2.new(0, 0, 0, 110)
+    customSkyLbl.BackgroundTransparency = 1
+    customSkyLbl.Text               = "  Custom Skybox ID:"
+    customSkyLbl.TextColor3         = Color3.fromRGB(160, 160, 160)
+    customSkyLbl.Font               = Enum.Font.Gotham
+    customSkyLbl.TextSize           = 11
+    customSkyLbl.TextXAlignment     = Enum.TextXAlignment.Left
+    customSkyLbl.Parent             = pageWorld
+
+    local customSkyBox = Instance.new("TextBox")
+    customSkyBox.Size              = UDim2.new(0.72, 0, 0, 28)
+    customSkyBox.Position          = UDim2.new(0, 0, 0, 130)
+    customSkyBox.BackgroundColor3  = Color3.fromRGB(26, 31, 42)
+    customSkyBox.BorderSizePixel   = 0
+    customSkyBox.PlaceholderText   = "rbxassetid://000000"
+    customSkyBox.PlaceholderColor3 = Color3.fromRGB(80, 80, 80)
+    customSkyBox.Text              = ""
+    customSkyBox.TextColor3        = Color3.fromRGB(220, 220, 220)
+    customSkyBox.Font              = Enum.Font.Gotham
+    customSkyBox.TextSize          = 11
+    customSkyBox.ClearTextOnFocus  = false
+    customSkyBox.Parent            = pageWorld
+
+    local customSkyBtn = Instance.new("TextButton")
+    customSkyBtn.Size             = UDim2.new(0.25, 0, 0, 28)
+    customSkyBtn.Position         = UDim2.new(0.75, 0, 0, 130)
+    customSkyBtn.BackgroundColor3 = Color3.fromRGB(65, 135, 245)
+    customSkyBtn.BorderSizePixel  = 0
+    customSkyBtn.Text             = "APPLY"
+    customSkyBtn.TextColor3       = Color3.fromRGB(255, 255, 255)
+    customSkyBtn.Font             = Enum.Font.GothamBold
+    customSkyBtn.TextSize         = 11
+    customSkyBtn.Parent           = pageWorld
+    Instance.new("UICorner", customSkyBtn).CornerRadius = UDim.new(0, 4)
+
+    customSkyBtn.MouseButton1Click:Connect(function()
+        local id = customSkyBox.Text:match("^%s*(.-)%s*$")
+        if id == "" then showNotif("Enter a skybox ID!") return end
+        if not id:match("^rbxassetid://") then
+            id = "rbxassetid://" .. (id:match("%d+") or id)
+        end
+        applySkybox({ name = "Custom", id = id })
+    end)
+
+    -- ── No Textures ──────────────────────────────────────────────────────────
+    makeLabel("NO TEXTURES", 178, pageWorld)
+    makeDivider(200, pageWorld)
+
+    makeToggle("No Textures", 206, pageWorld, function(enabled)
+        for _, obj in ipairs(workspace:GetDescendants()) do
+            if obj:IsA("Texture") or obj:IsA("Decal") or obj:IsA("SpecialMesh") then
+                obj.Transparency = enabled and 1 or 0
+            end
+        end
+        showNotif("No Textures " .. (enabled and "ON" or "OFF"))
+    end)
+
+    -- ── Black & Grey Map ─────────────────────────────────────────────────────
+    makeToggle("Black & Grey Map", 244, pageWorld, function(enabled)
+        local lighting = game:GetService("Lighting")
+        if enabled then
+            for _, obj in ipairs(lighting:GetChildren()) do
+                if obj:IsA("ColorCorrectionEffect") and obj.Name == "SFPGreyscale" then obj:Destroy() end
+            end
+            local cc = Instance.new("ColorCorrectionEffect")
+            cc.Name       = "SFPGreyscale"
+            cc.Saturation = -1
+            cc.Brightness = 0
+            cc.Contrast   = 0.2
+            cc.Parent     = lighting
+            showNotif("Black & Grey Map ON")
+        else
+            for _, obj in ipairs(lighting:GetChildren()) do
+                if obj:IsA("ColorCorrectionEffect") and obj.Name == "SFPGreyscale" then obj:Destroy() end
+            end
+            showNotif("Black & Grey Map OFF")
+        end
+    end)
+
+    -- ── Screen Tint ──────────────────────────────────────────────────────────
+    makeLabel("SCREEN TINT", 298, pageWorld)
+    makeDivider(320, pageWorld)
+
+    -- All tint colors (big grid)
+    local tintColors = {
+        { name = "Red",       color = Color3.fromRGB(255, 50,  50)  },
+        { name = "Orange",    color = Color3.fromRGB(255, 140, 30)  },
+        { name = "Yellow",    color = Color3.fromRGB(255, 225, 40)  },
+        { name = "Lime",      color = Color3.fromRGB(100, 255, 60)  },
+        { name = "Green",     color = Color3.fromRGB(40,  200, 80)  },
+        { name = "Teal",      color = Color3.fromRGB(30,  210, 180) },
+        { name = "Cyan",      color = Color3.fromRGB(40,  210, 255) },
+        { name = "Blue",      color = Color3.fromRGB(50,  110, 255) },
+        { name = "Indigo",    color = Color3.fromRGB(80,  50,  220) },
+        { name = "Purple",    color = Color3.fromRGB(170, 60,  255) },
+        { name = "Pink",      color = Color3.fromRGB(255, 80,  180) },
+        { name = "Hot Pink",  color = Color3.fromRGB(255, 20,  120) },
+        { name = "White",     color = Color3.fromRGB(255, 255, 255) },
+        { name = "Grey",      color = Color3.fromRGB(160, 160, 160) },
+        { name = "Black",     color = Color3.fromRGB(10,  10,  10)  },
+        { name = "Brown",     color = Color3.fromRGB(140, 80,  30)  },
+        { name = "Gold",      color = Color3.fromRGB(255, 200, 0)   },
+        { name = "Mint",      color = Color3.fromRGB(100, 255, 200) },
+        { name = "Lavender",  color = Color3.fromRGB(200, 160, 255) },
+        { name = "Salmon",    color = Color3.fromRGB(255, 130, 110) },
+    }
+
+    local tintGui = nil
+    local activeTintColor = nil
+
+    local function applyTint(color, alpha)
+        if tintGui then tintGui:Destroy() tintGui = nil end
+        if not color then return end
+        local sg = Instance.new("ScreenGui")
+        sg.Name           = "SFPTint"
+        sg.ResetOnSpawn   = false
+        sg.ZIndexBehavior = Enum.ZIndexBehavior.Sibling
+        sg.Parent         = playerGui
+        local f = Instance.new("Frame")
+        f.Size                   = UDim2.new(0, 1280, 0, 1020)
+        f.Position               = UDim2.new(0.5, -640, 0.5, -510)
+        f.BackgroundColor3       = color
+        f.BackgroundTransparency = alpha or 0.65
+        f.BorderSizePixel        = 0
+        f.ZIndex                 = 10
+        f.Parent                 = sg
+        tintGui = sg
+    end
+
+    -- Swatch grid (5 columns, big squares 50x50)
+    local swatchGrid = Instance.new("Frame")
+    swatchGrid.Size             = UDim2.new(1, 0, 0, 220)
+    swatchGrid.Position         = UDim2.new(0, 0, 0, 326)
+    swatchGrid.BackgroundTransparency = 1
+    swatchGrid.BorderSizePixel  = 0
+    swatchGrid.Parent           = pageWorld
+
+    local swCols  = 5
+    local swSize  = 50
+    local swGap   = 6
+    local activeSwatch = nil
+
+    for i, tc in ipairs(tintColors) do
+        local col = (i - 1) % swCols
+        local row = math.floor((i - 1) / swCols)
+
+        local sw = Instance.new("TextButton")
+        sw.Size             = UDim2.new(0, swSize, 0, swSize)
+        sw.Position         = UDim2.new(0, col * (swSize + swGap), 0, row * (swSize + swGap))
+        sw.BackgroundColor3 = tc.color
+        sw.BorderSizePixel  = 0
+        sw.Text             = ""
+        sw.Parent           = swatchGrid
+        Instance.new("UICorner", sw).CornerRadius = UDim.new(0, 8)
+
+        -- Blue square indicator (top-right corner)
+        local indicator = Instance.new("Frame")
+        indicator.Size             = UDim2.new(0, 14, 0, 14)
+        indicator.Position         = UDim2.new(1, -16, 0, 2)
+        indicator.BackgroundColor3 = Color3.fromRGB(60, 120, 255)
+        indicator.BorderSizePixel  = 0
+        indicator.Visible          = false
+        indicator.Parent           = sw
+        Instance.new("UICorner", indicator).CornerRadius = UDim.new(0, 3)
+
+        local swStroke = Instance.new("UIStroke", sw)
+        swStroke.Color     = Color3.fromRGB(255, 255, 255)
+        swStroke.Thickness = 0
+
+        local cap = tc
+        local capIndicator = indicator
+        local capStroke = swStroke
+        sw.MouseButton1Click:Connect(function()
+            -- Deselect previous
+            if activeSwatch then
+                local s = activeSwatch[1]:FindFirstChildOfClass("UIStroke")
+                if s then s.Thickness = 0 end
+                activeSwatch[2].Visible = false
+            end
+            if activeTintColor == cap.color then
+                activeTintColor = nil
+                activeSwatch = nil
+                applyTint(nil)
+                showNotif("Tint OFF")
+            else
+                activeTintColor = cap.color
+                activeSwatch = {sw, capIndicator}
+                capStroke.Thickness = 2.5
+                capIndicator.Visible = true
+                applyTint(cap.color, 0.65)
+                showNotif("Tint: " .. cap.name)
+            end
+        end)
+    end
+
+    -- Opacity slider
+    local opacityVal = 0.65
+    local opacityLbl = Instance.new("TextLabel")
+    opacityLbl.Size               = UDim2.new(1, 0, 0, 18)
+    opacityLbl.Position           = UDim2.new(0, 0, 0, 558)
+    opacityLbl.BackgroundTransparency = 1
+    opacityLbl.Text               = "Opacity: 35%"
+    opacityLbl.TextColor3         = Color3.fromRGB(200, 200, 200)
+    opacityLbl.Font               = Enum.Font.Gotham
+    opacityLbl.TextSize           = 12
+    opacityLbl.TextXAlignment     = Enum.TextXAlignment.Left
+    opacityLbl.Parent             = pageWorld
+
+    local opTrack = Instance.new("Frame")
+    opTrack.Size             = UDim2.new(1, 0, 0, 10)
+    opTrack.Position         = UDim2.new(0, 0, 0, 580)
+    opTrack.BackgroundColor3 = Color3.fromRGB(38, 44, 56)
+    opTrack.BorderSizePixel  = 0
+    opTrack.Parent           = pageWorld
+    Instance.new("UICorner", opTrack).CornerRadius = UDim.new(1, 0)
+
+    local opFill = Instance.new("Frame")
+    opFill.Size             = UDim2.new(0.35, 0, 1, 0)
+    opFill.BackgroundColor3 = Color3.fromRGB(65, 135, 245)
+    opFill.BorderSizePixel  = 0
+    opFill.Parent           = opTrack
+    Instance.new("UICorner", opFill).CornerRadius = UDim.new(1, 0)
+
+    local opDragging = false
+    opTrack.InputBegan:Connect(function(i)
+        if i.UserInputType == Enum.UserInputType.MouseButton1 or i.UserInputType == Enum.UserInputType.Touch then
+            opDragging = true
+            local ratio = math.clamp((i.Position.X - opTrack.AbsolutePosition.X) / opTrack.AbsoluteSize.X, 0, 1)
+            opacityVal = 1 - ratio
+            opFill.Size = UDim2.new(ratio, 0, 1, 0)
+            opacityLbl.Text = "Opacity: " .. math.floor(ratio * 100) .. "%"
+            if activeTintColor then applyTint(activeTintColor, opacityVal) end
+        end
+    end)
+    opTrack.InputEnded:Connect(function(i)
+        if i.UserInputType == Enum.UserInputType.MouseButton1 or i.UserInputType == Enum.UserInputType.Touch then
+            opDragging = false
+        end
+    end)
+    UserInputService.InputChanged:Connect(function(i)
+        if opDragging and (i.UserInputType == Enum.UserInputType.MouseMovement or i.UserInputType == Enum.UserInputType.Touch) then
+            local ratio = math.clamp((i.Position.X - opTrack.AbsolutePosition.X) / opTrack.AbsoluteSize.X, 0, 1)
+            opacityVal = 1 - ratio
+            opFill.Size = UDim2.new(ratio, 0, 1, 0)
+            opacityLbl.Text = "Opacity: " .. math.floor(ratio * 100) .. "%"
+            if activeTintColor then applyTint(activeTintColor, opacityVal) end
+        end
+    end)
+
+    -- ── Misc Tab ─────────────────────────────────────────────────────────────
+
+    
+    -- AUTO LOADOUT
+    makeLabel("AUTO LOADOUT", 4, pageMisc)
+    makeDivider(26, pageMisc)
+    
+    local autoLoadoutEnabled = false
+    local selectedLoadout = nil
+    
+    local autoLoadoutCheckbox = Instance.new("TextButton")
+    autoLoadoutCheckbox.Size             = UDim2.new(0, 20, 0, 20)
+    autoLoadoutCheckbox.Position         = UDim2.new(0, 4, 0, 32)
+    autoLoadoutCheckbox.BackgroundColor3 = Color3.fromRGB(38, 44, 56)
+    autoLoadoutCheckbox.BorderSizePixel  = 0
+    autoLoadoutCheckbox.Text             = ""
+    autoLoadoutCheckbox.Parent           = pageMisc
+    Instance.new("UICorner", autoLoadoutCheckbox).CornerRadius = UDim.new(0, 3)
+    
+    local autoLoadoutLabel = Instance.new("TextLabel")
+    autoLoadoutLabel.Size                = UDim2.new(1, -30, 0, 20)
+    autoLoadoutLabel.Position            = UDim2.new(0, 30, 0, 32)
+    autoLoadoutLabel.BackgroundTransparency = 1
+    autoLoadoutLabel.Text                = "Enable Auto Loadout"
+    autoLoadoutLabel.TextColor3          = Color3.fromRGB(200, 200, 200)
+    autoLoadoutLabel.Font                = Enum.Font.Gotham
+    autoLoadoutLabel.TextSize            = 11
+    autoLoadoutLabel.TextXAlignment      = Enum.TextXAlignment.Left
+    autoLoadoutLabel.Parent              = pageMisc
+    
+    autoLoadoutCheckbox.MouseButton1Click:Connect(function()
+        autoLoadoutEnabled = not autoLoadoutEnabled
+        autoLoadoutCheckbox.BackgroundColor3 = autoLoadoutEnabled and Color3.fromRGB(65, 135, 245) or Color3.fromRGB(38, 44, 56)
+        if autoLoadoutEnabled then
+            autoLoadoutCheckbox.Text = "✓"
+            autoLoadoutCheckbox.TextColor3 = Color3.fromRGB(255, 255, 255)
+            autoLoadoutCheckbox.TextSize = 14
+        else
+            autoLoadoutCheckbox.Text = ""
+        end
+    end)
+    
+    -- Loadout buttons
+    local primaryBtn = Instance.new("TextButton")
+    primaryBtn.Size             = UDim2.new(0.22, 0, 0, 26)
+    primaryBtn.Position         = UDim2.new(0, 4, 0, 60)
+    primaryBtn.BackgroundColor3 = Color3.fromRGB(38, 44, 56)
+    primaryBtn.BorderSizePixel  = 0
+    primaryBtn.Text             = "PRIMARY"
+    primaryBtn.TextColor3       = Color3.fromRGB(180, 180, 180)
+    primaryBtn.Font             = Enum.Font.GothamBold
+    primaryBtn.TextSize         = 9
+    primaryBtn.Parent           = pageMisc
+    Instance.new("UICorner", primaryBtn).CornerRadius = UDim.new(0, 4)
+    
+    local secondaryBtn = Instance.new("TextButton")
+    secondaryBtn.Size             = UDim2.new(0.22, 0, 0, 26)
+    secondaryBtn.Position         = UDim2.new(0.26, 0, 0, 60)
+    secondaryBtn.BackgroundColor3 = Color3.fromRGB(38, 44, 56)
+    secondaryBtn.BorderSizePixel  = 0
+    secondaryBtn.Text             = "SECONDARY"
+    secondaryBtn.TextColor3       = Color3.fromRGB(180, 180, 180)
+    secondaryBtn.Font             = Enum.Font.GothamBold
+    secondaryBtn.TextSize         = 9
+    secondaryBtn.Parent           = pageMisc
+    Instance.new("UICorner", secondaryBtn).CornerRadius = UDim.new(0, 4)
+    
+    local meleeBtn = Instance.new("TextButton")
+    meleeBtn.Size             = UDim2.new(0.22, 0, 0, 26)
+    meleeBtn.Position         = UDim2.new(0.52, 0, 0, 60)
+    meleeBtn.BackgroundColor3 = Color3.fromRGB(38, 44, 56)
+    meleeBtn.BorderSizePixel  = 0
+    meleeBtn.Text             = "MELEE"
+    meleeBtn.TextColor3       = Color3.fromRGB(180, 180, 180)
+    meleeBtn.Font             = Enum.Font.GothamBold
+    meleeBtn.TextSize         = 9
+    meleeBtn.Parent           = pageMisc
+    Instance.new("UICorner", meleeBtn).CornerRadius = UDim.new(0, 4)
+    
+    local utilityBtn = Instance.new("TextButton")
+    utilityBtn.Size             = UDim2.new(0.22, 0, 0, 26)
+    utilityBtn.Position         = UDim2.new(0.78, 0, 0, 60)
+    utilityBtn.BackgroundColor3 = Color3.fromRGB(38, 44, 56)
+    utilityBtn.BorderSizePixel  = 0
+    utilityBtn.Text             = "UTILITY"
+    utilityBtn.TextColor3       = Color3.fromRGB(180, 180, 180)
+    utilityBtn.Font             = Enum.Font.GothamBold
+    utilityBtn.TextSize         = 9
+    utilityBtn.Parent           = pageMisc
+    Instance.new("UICorner", utilityBtn).CornerRadius = UDim.new(0, 4)
+    
+    -- Weapon categories (Actual Rivals Weapons)
+    local primaryWeapons = {"Assault Rifle", "Bow", "Burst Rifle", "Crossbow", "Gunblade", "RPG", "Shotgun", "Sniper", "Distortion", "Energy Rifle", "Flamethrower", "Grenade Launcher", "Minigun", "Paintball Gun", "Scepter"}
+    local secondaryWeapons = {"Daggers", "Flare Gun", "Handgun", "Revolver", "Shorty", "Spray", "Uzi", "Energy Pistols", "Exogun", "Slingshot", "Warper"}
+    local meleeWeapons = {"Battle Axe", "Chainsaw", "Fists", "Katana", "Knife", "Riot Shield", "Scythe", "Trowel", "Glass Cannon", "Glass Shard", "Maul", "Spear"}
+    local utilityWeapons = {"Flashbang", "Freeze Ray", "Grenade", "Jump Pad", "Molotov", "Satchel", "Smoke Grenade", "War Horn", "Medkit", "Subspace Tripmine", "Warpstone", "Grappler", "Elixir", "RNG Dice"}
+    
+    -- Display selected weapons
+    local selectedPrimary = Instance.new("TextLabel")
+    selectedPrimary.Size                = UDim2.new(1, 0, 0, 16)
+    selectedPrimary.Position            = UDim2.new(0, 0, 0, 90)
+    selectedPrimary.BackgroundTransparency = 1
+    selectedPrimary.Text                = "Primary: None"
+    selectedPrimary.TextColor3          = Color3.fromRGB(100, 100, 100)
+    selectedPrimary.Font                = Enum.Font.Gotham
+    selectedPrimary.TextSize            = 10
+    selectedPrimary.TextXAlignment      = Enum.TextXAlignment.Left
+    selectedPrimary.Parent              = pageMisc
+    
+    local selectedSecondary = Instance.new("TextLabel")
+    selectedSecondary.Size                = UDim2.new(1, 0, 0, 16)
+    selectedSecondary.Position            = UDim2.new(0, 0, 0, 110)
+    selectedSecondary.BackgroundTransparency = 1
+    selectedSecondary.Text                = "Secondary: None"
+    selectedSecondary.TextColor3          = Color3.fromRGB(100, 100, 100)
+    selectedSecondary.Font                = Enum.Font.Gotham
+    selectedSecondary.TextSize            = 10
+    selectedSecondary.TextXAlignment      = Enum.TextXAlignment.Left
+    selectedSecondary.Parent              = pageMisc
+    
+    local selectedMelee = Instance.new("TextLabel")
+    selectedMelee.Size                = UDim2.new(1, 0, 0, 16)
+    selectedMelee.Position            = UDim2.new(0, 0, 0, 130)
+    selectedMelee.BackgroundTransparency = 1
+    selectedMelee.Text                = "Melee: None"
+    selectedMelee.TextColor3          = Color3.fromRGB(100, 100, 100)
+    selectedMelee.Font                = Enum.Font.Gotham
+    selectedMelee.TextSize            = 10
+    selectedMelee.TextXAlignment      = Enum.TextXAlignment.Left
+    selectedMelee.Parent              = pageMisc
+    
+    local selectedUtility = Instance.new("TextLabel")
+    selectedUtility.Size                = UDim2.new(1, 0, 0, 16)
+    selectedUtility.Position            = UDim2.new(0, 0, 0, 150)
+    selectedUtility.BackgroundTransparency = 1
+    selectedUtility.Text                = "Utility: None"
+    selectedUtility.TextColor3          = Color3.fromRGB(100, 100, 100)
+    selectedUtility.Font                = Enum.Font.Gotham
+    selectedUtility.TextSize            = 10
+    selectedUtility.TextXAlignment      = Enum.TextXAlignment.Left
+    selectedUtility.Parent              = pageMisc
+    
+    primaryBtn.MouseButton1Click:Connect(function()
+        selectedLoadout = primaryWeapons[math.random(1, #primaryWeapons)]
+        selectedPrimary.Text = "Primary: " .. selectedLoadout
+        if autoLoadoutEnabled then showNotif("Equipped: " .. selectedLoadout) end
+    end)
+    
+    secondaryBtn.MouseButton1Click:Connect(function()
+        selectedLoadout = secondaryWeapons[math.random(1, #secondaryWeapons)]
+        selectedSecondary.Text = "Secondary: " .. selectedLoadout
+        if autoLoadoutEnabled then showNotif("Equipped: " .. selectedLoadout) end
+    end)
+    
+    meleeBtn.MouseButton1Click:Connect(function()
+        selectedLoadout = meleeWeapons[math.random(1, #meleeWeapons)]
+        selectedMelee.Text = "Melee: " .. selectedLoadout
+        if autoLoadoutEnabled then showNotif("Equipped: " .. selectedLoadout) end
+    end)
+    
+    utilityBtn.MouseButton1Click:Connect(function()
+        selectedLoadout = utilityWeapons[math.random(1, #utilityWeapons)]
+        selectedUtility.Text = "Utility: " .. selectedLoadout
+        if autoLoadoutEnabled then showNotif("Equipped: " .. selectedLoadout) end
+    end)
+    
+    -- DIVIDER
+    local miscDivider = Instance.new("Frame")
+    miscDivider.Size             = UDim2.new(1, 0, 0, 1)
+    miscDivider.Position         = UDim2.new(0, 0, 0, 175)
+    miscDivider.BackgroundColor3 = Color3.fromRGB(50, 50, 50)
+    miscDivider.BorderSizePixel  = 0
+    miscDivider.Parent           = pageMisc
+    
+    -- AUTO FEATURES
+    makeLabel("AUTO FEATURES", 4, pageMisc, 185)
+    
+    local autoRespawnCheckbox = Instance.new("TextButton")
+    autoRespawnCheckbox.Size             = UDim2.new(0, 20, 0, 20)
+    autoRespawnCheckbox.Position         = UDim2.new(0, 4, 0, 210)
+    autoRespawnCheckbox.BackgroundColor3 = Color3.fromRGB(38, 44, 56)
+    autoRespawnCheckbox.BorderSizePixel  = 0
+    autoRespawnCheckbox.Text             = ""
+    autoRespawnCheckbox.Parent           = pageMisc
+    Instance.new("UICorner", autoRespawnCheckbox).CornerRadius = UDim.new(0, 3)
+    
+    local autoRespawnLabel = Instance.new("TextLabel")
+    autoRespawnLabel.Size                = UDim2.new(1, -30, 0, 20)
+    autoRespawnLabel.Position            = UDim2.new(0, 30, 0, 210)
+    autoRespawnLabel.BackgroundTransparency = 1
+    autoRespawnLabel.Text                = "Auto Respawn"
+    autoRespawnLabel.TextColor3          = Color3.fromRGB(200, 200, 200)
+    autoRespawnLabel.Font                = Enum.Font.Gotham
+    autoRespawnLabel.TextSize            = 11
+    autoRespawnLabel.TextXAlignment      = Enum.TextXAlignment.Left
+    autoRespawnLabel.Parent              = pageMisc
+    
+    local autoRespawnEnabled = false
+    autoRespawnCheckbox.MouseButton1Click:Connect(function()
+        autoRespawnEnabled = not autoRespawnEnabled
+        autoRespawnCheckbox.BackgroundColor3 = autoRespawnEnabled and Color3.fromRGB(65, 135, 245) or Color3.fromRGB(38, 44, 56)
+        if autoRespawnEnabled then
+            autoRespawnCheckbox.Text = "✓"
+            autoRespawnCheckbox.TextColor3 = Color3.fromRGB(255, 255, 255)
+            autoRespawnCheckbox.TextSize = 14
+            showNotif("Auto Respawn ON")
+        else
+            autoRespawnCheckbox.Text = ""
+            showNotif("Auto Respawn OFF")
+        end
+    end)
+    
+    local autoHealthCheckbox = Instance.new("TextButton")
+    autoHealthCheckbox.Size             = UDim2.new(0, 20, 0, 20)
+    autoHealthCheckbox.Position         = UDim2.new(0, 4, 0, 240)
+    autoHealthCheckbox.BackgroundColor3 = Color3.fromRGB(38, 44, 56)
+    autoHealthCheckbox.BorderSizePixel  = 0
+    autoHealthCheckbox.Text             = ""
+    autoHealthCheckbox.Parent           = pageMisc
+    Instance.new("UICorner", autoHealthCheckbox).CornerRadius = UDim.new(0, 3)
+    
+    local autoHealthLabel = Instance.new("TextLabel")
+    autoHealthLabel.Size                = UDim2.new(1, -30, 0, 20)
+    autoHealthLabel.Position            = UDim2.new(0, 30, 0, 240)
+    autoHealthLabel.BackgroundTransparency = 1
+    autoHealthLabel.Text                = "Auto Health"
+    autoHealthLabel.TextColor3          = Color3.fromRGB(200, 200, 200)
+    autoHealthLabel.Font                = Enum.Font.Gotham
+    autoHealthLabel.TextSize            = 11
+    autoHealthLabel.TextXAlignment      = Enum.TextXAlignment.Left
+    autoHealthLabel.Parent              = pageMisc
+    
+    local autoHealthEnabledToggle = false
+    autoHealthCheckbox.MouseButton1Click:Connect(function()
+        autoHealthEnabledToggle = not autoHealthEnabledToggle
+        autoHealthCheckbox.BackgroundColor3 = autoHealthEnabledToggle and Color3.fromRGB(65, 135, 245) or Color3.fromRGB(38, 44, 56)
+        if autoHealthEnabledToggle then
+            autoHealthCheckbox.Text = "✓"
+            autoHealthCheckbox.TextColor3 = Color3.fromRGB(255, 255, 255)
+            autoHealthCheckbox.TextSize = 14
+            startAutoHealth()
+            showNotif("Auto Health ON")
+        else
+            autoHealthCheckbox.Text = ""
+            autoHealthThread = nil
+            showNotif("Auto Health OFF")
+        end
+    end)
+    
+    local autoAmmoCheckbox = Instance.new("TextButton")
+    autoAmmoCheckbox.Size             = UDim2.new(0, 20, 0, 20)
+    autoAmmoCheckbox.Position         = UDim2.new(0, 4, 0, 270)
+    autoAmmoCheckbox.BackgroundColor3 = Color3.fromRGB(38, 44, 56)
+    autoAmmoCheckbox.BorderSizePixel  = 0
+    autoAmmoCheckbox.Text             = ""
+    autoAmmoCheckbox.Parent           = pageMisc
+    Instance.new("UICorner", autoAmmoCheckbox).CornerRadius = UDim.new(0, 3)
+    
+    local autoAmmoLabel = Instance.new("TextLabel")
+    autoAmmoLabel.Size                = UDim2.new(1, -30, 0, 20)
+    autoAmmoLabel.Position            = UDim2.new(0, 30, 0, 270)
+    autoAmmoLabel.BackgroundTransparency = 1
+    autoAmmoLabel.Text                = "Auto Ammo"
+    autoAmmoLabel.TextColor3          = Color3.fromRGB(200, 200, 200)
+    autoAmmoLabel.Font                = Enum.Font.Gotham
+    autoAmmoLabel.TextSize            = 11
+    autoAmmoLabel.TextXAlignment      = Enum.TextXAlignment.Left
+    autoAmmoLabel.Parent              = pageMisc
+    
+    local autoAmmoEnabled = false
+    autoAmmoCheckbox.MouseButton1Click:Connect(function()
+        autoAmmoEnabled = not autoAmmoEnabled
+        autoAmmoCheckbox.BackgroundColor3 = autoAmmoEnabled and Color3.fromRGB(65, 135, 245) or Color3.fromRGB(38, 44, 56)
+        if autoAmmoEnabled then
+            autoAmmoCheckbox.Text = "✓"
+            autoAmmoCheckbox.TextColor3 = Color3.fromRGB(255, 255, 255)
+            autoAmmoCheckbox.TextSize = 14
+            showNotif("Auto Ammo ON")
+        else
+            autoAmmoCheckbox.Text = ""
+            showNotif("Auto Ammo OFF")
+        end
+    end)
+
+    -- ── Notifs Tab ───────────────────────────────────────────────────────────
+    makeLabel("HIT NOTIFICATIONS", 4, pageNotif)
+    makeDivider(22, pageNotif)
+
+    makeLabel("  Custom message  ({player} = name)", 28, pageNotif)
+    local msgBox = makeInputField("{player} was hit!", 48, pageNotif, function(val)
+        if val ~= "" then State.notifMessage = val end
+    end)
+    msgBox.Text = State.notifMessage
+
+    makeToggle("Hit Notifications", 90, pageNotif, function(enabled)
+        State.notifEnabled = enabled
+        if enabled then
+            setupTouchDetection()
+            showNotif("Hit notifications ON")
+        else
+            if Connections.touch then Connections.touch:Disconnect() Connections.touch = nil end
+            showNotif("Hit notifications OFF")
+        end
+    end)
+
+    makeLabel("  Test notification:", 136, pageNotif)
+    makeButton("Send Test Notif", 156, pageNotif, function()
+        showNotif("Test: " .. State.notifMessage:gsub("{player}", "TestPlayer"))
+    end)
+
+    -- Default tab
+    switchTab(1)
+end
+
+-- ─── Toggle Button ───────────────────────────────────────────────────────
+
+local toggleBtn = Instance.new("TextButton")
+toggleBtn.Name              = "ToggleBtn"
+toggleBtn.Size              = UDim2.new(0, 100, 0, 32)
+toggleBtn.Position          = UDim2.new(0, 15, 0, 15)
+toggleBtn.BackgroundColor3  = Color3.fromRGB(65, 135, 245)
+toggleBtn.BorderSizePixel   = 0
+toggleBtn.Text              = "TOGGLE"
+toggleBtn.TextColor3        = Color3.fromRGB(255, 255, 255)
+toggleBtn.Font              = Enum.Font.GothamBold
+toggleBtn.TextSize          = 13
+toggleBtn.Parent            = screenGui
+Instance.new("UICorner", toggleBtn).CornerRadius = UDim.new(0, 6)
+
+local guiOpen = true
+
+toggleBtn.MouseButton1Click:Connect(function()
+    guiOpen = not guiOpen
+    mainFrame.Visible = guiOpen
+    toggleBtn.BackgroundColor3 = guiOpen and Color3.fromRGB(65, 135, 245) or Color3.fromRGB(100, 100, 100)
+end)
+
+toggleBtn.MouseEnter:Connect(function()
+    toggleBtn.BackgroundColor3 = Color3.fromRGB(85, 155, 255)
+end)
+
+toggleBtn.MouseLeave:Connect(function()
+    toggleBtn.BackgroundColor3 = guiOpen and Color3.fromRGB(65, 135, 245) or Color3.fromRGB(100, 100, 100)
+end)
+
+-- ─── Key Submit ───────────────────────────────────────────────────────────────
+
+local KEY_FILE = "sfp_key.txt"
+
+local function loadSavedKey()
+    local ok, data = pcall(readfile, KEY_FILE)
+    if ok and data and data ~= "" then
+        return data:match("^%s*(.-)%s*$")
+    end
+    return nil
+end
+
+local function saveKey(key)
+    pcall(writefile, KEY_FILE, key)
+    _G.SFP_Key = key
+end
+
+local function autoAuth(key)
+    keyFrame.Visible  = false
+    mainFrame.Visible = true
+    toggleBtn.Visible = true
+    buildUI()
+    showNotif("# FREE STINKYPIGS loaded!")
+end
+
+-- Check _G first (re-execute same session), then saved file (rejoin)
+local savedKey = _G.SFP_Key or loadSavedKey()
+if savedKey and isValidKey(savedKey) then
+    _G.SFP_Key = savedKey
+    autoAuth(savedKey)
+end
+
+local function onSubmit()
+    local input = keyBox.Text:match("^%s*(.-)%s*$")
+    if isValidKey(input) then
+        saveKey(input)
+        statusLabel.Text       = "✓ Key accepted!"
+        statusLabel.TextColor3 = Color3.fromRGB(80, 160, 255)
+        task.wait(0.8)
+        autoAuth(input)
+    else
+        statusLabel.Text       = "✗ Invalid key."
+        statusLabel.TextColor3 = Color3.fromRGB(255, 80, 80)
+        keyBox.Text            = ""
+    end
+end
+
+submitBtn.MouseButton1Click:Connect(onSubmit)
+keyBox.FocusLost:Connect(function(enter) if enter then onSubmit() end end)
